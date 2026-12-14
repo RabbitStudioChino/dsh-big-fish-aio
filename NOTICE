@@ -24,3 +24,5 @@ RabbitStudio 整合修改：统一宿主加载与工作台、合并更新入口�
 
 流式 JSON 处理使用 stream-json 与 stream-chain（Eugene Lazutkin，BSD-3-Clause）。
 来源：https://github.com/uhop/stream-json 与 https://github.com/uhop/stream-chain；完整许可随各 npm 依赖包提供。
+
+GitHub 更新的本地代理使用 Undici（MIT）。来源：https://github.com/nodejs/undici；完整许可随 npm 依赖包提供。

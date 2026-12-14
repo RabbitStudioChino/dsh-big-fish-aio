@@ -656,6 +656,23 @@ function 是搭车注入(类) {
   return k.startsWith('repeat-tool-reminder') || k.startsWith('plugin:')
 }
 
+// 只压缩完整的旧对话。保留系统头和最近至少四分之一阈值的原文，工具配对由 DSH 再校验。
+function 待压缩范围(session, { totalTokens, nodes }) {
+  const 窗口 = session.requestContext?.()?.contextWindow
+  const 阈值 = 窗口 > 0 ? Math.min(128000, Math.floor(窗口 * 0.6)) : 128000
+  if (totalTokens < 阈值 || !nodes.length) return
+  const 起点 = session.eventAt(nodes[0].seq).type === 'system/message' ? 1 : 0
+  let 保留 = 0
+  for (let i = nodes.length - 1; i > 起点; i--) {
+    保留 += nodes[i].tokens
+    if (保留 < 阈值 / 4) continue
+    const event = session.eventAt(nodes[i].seq)
+    if (event.type === 'user/message' && ['qq', 'user', 'speak-up'].includes(event.data.source?.kind)) {
+      return { start: nodes[起点].seq, end: nodes[i - 1].seq }
+    }
+  }
+}
+
 /**
  * ⭐ 2026-10-22：DSH 存图时会留一份「归一化副本」（官方文档原话：may be resized or re-encoded），
  *    GIF 到这一步就变成静态 webp 了 —— 所以回发时必须用**我们自己留的原图**。
@@ -1780,6 +1797,8 @@ export function apply(ctx) {
     //   （宿主被杀、会话被换掉、插件在这一轮里被卸载重载），
     //   否则标记会一直挂着，把这个会话接下来的回复全吞掉（表现是「它明明回了，群里却没有」）。
     if (event && event.type === 'turn/start') {
+      轮来源.delete(键)
+      本轮有QQ.delete(键)
       本轮引用.delete(键)
       静默轮.delete(键)
       异常轮.delete(键)
@@ -1820,6 +1839,7 @@ export function apply(ctx) {
       //   两种形状都试，哪天真换了也不会立刻断。
       const 源 = (event.data && (event.data.source || (event.data.message && event.data.message.source))) || null
       const 类 = String((源 && 源.kind) || '')
+      if (类 === 'plugin' && 源.plugin === 'compact') return
       if (!类 || 类 === 'user') 尾巴.delete(键)
       // ⭐ 1.4.4：把「这一轮是谁起的头」记下来 —— turn/end 判定要不要推到手机时用
       // ⚠⚠ 1.4.9：**只认第一次，而且跳过「搭车的注入」**。
@@ -1842,7 +1862,12 @@ export function apply(ctx) {
       const d = event.data || {}
       群待完成.delete(键)
       const 引用 = 本轮引用.get(键)
+      const 醒 = 取本轮唤醒(键)
       本轮引用.delete(键)
+      // 无正文、取消和静默也要释放来源，避免把下一轮本地输入当成 QQ 消息。
+      const 来源信息 = 轮来源.get(键)
+      const 这轮来过QQ = 本轮有QQ.delete(键)
+      轮来源.delete(键)
       const 完成 = !!(d.reason && d.reason.kind === 'completed')
       // ⭐ 1.4.8（issue #27）：静默标记只对**触发它的那一轮**有效，这一轮一结束就作废。
       //   以前只在「这一轮真的说完了话」那条路上清，下面两种情况都清不掉：
@@ -1857,9 +1882,6 @@ export function apply(ctx) {
       const 轮标 = 键 + ':' + String(d.turn)
       if (完成 && 上一轮.轮号 === d.turn && 有东西 && !已发轮.has(轮标)) {
         已发轮.add(轮标)
-        // ⚠️ 「这轮是不是 QQ 叫的」在**这里**算一次就消费掉 —— 不然 10 分钟的窗口会把
-        //    后面别的轮次也当成 QQ 叫的（实测踩过：群里一条旧消息叫醒之后，之后几轮都往外发）。
-        const 醒 = 唤醒时间.get(键) || null
         const 醒着 = Boolean(醒 && 醒.时 && Date.now() - 醒.时 < QqWalake窗口)
         // ⭐ 1.0.1（issue #6）：这次真被 QQ 唤醒 → 给它留一条尾巴，
         //    「这次触发」下面紧接着的几轮也照样往外发（以前只有第一轮能出去）。
@@ -1867,20 +1889,13 @@ export function apply(ctx) {
           const 尾巴毫秒 = Math.max(0, Number(读配置().唤醒尾巴秒) || 0) * 1000
           if (尾巴毫秒 > 0) 尾巴.set(键, Date.now() + 尾巴毫秒)
         }
-        唤醒时间.delete(键)
         const 尾到 = 尾巴.get(键) || 0
-        const 是QQ唤醒 = 醒着 || 尾到 > Date.now()
+        const 是QQ唤醒 = 这轮来过QQ || 醒着 || 尾到 > Date.now()
         if (尾到 && 尾到 <= Date.now()) 尾巴.delete(键)
         // ⭐ 1.4.4：这一轮是谁起的头（'qq' / 'speak-up' / 'user' / 别的）
         //   ⚠ 只有**真的收到过 user/message 事件**才下结论；没记录就按老逻辑走（不能误挡）。
-        const 有来源 = 轮来源.has(键)
-        const 来源信息 = 轮来源.get(键)
         const 来源 = 来源信息?.kind || ''
-        // ⭐ 1.4.7：这一轮里只要**出现过** qq 来源，后面来的注入就盖不掉它
-        const 这轮来过QQ = 本轮有QQ.get(键) === true
-        轮来源.delete(键)
-        本轮有QQ.delete(键)
-        const 是本地手打 = !这轮来过QQ && 有来源 && (来源 === 'user' || 来源 === '')
+        const 是本地手打 = !这轮来过QQ && !!来源信息 && (来源 === 'user' || 来源 === '')
         // 门槛判了「不接」→ 这一轮一个字都不往外发（但会话里照常留着）
         if (这轮静默) {
           记账('回复门槛：这一轮按判定跳过发送（' + 短id(键) + '）')
@@ -3109,13 +3124,14 @@ export function apply(ctx) {
       //   catch 根本看不到（try 早就退出了）⇒ 未处理的 rejection ⇒ **整个 DSH 宿主退出**
       //   （2026-10-21：speak-up 同一个坑已经被用户报成"装了鱼就死了"，这里一并修）
       if (收消息信号?.aborted || !读配置().总开关) return { ok: false, 说: '收消息已停止' }
+      const 唤醒 = { 时: Date.now(), 类型: 这条.类型, 点名: Boolean(点名) }
       if (这条.类型 === '群' && /^-?\d+$/.test(String(消息id))) {
         const 键 = 会话键(这间), 端点 = endpointKey(配置)
         const 旧 = 群可引用记录.get(键)
         const ids = [...new Set([...(旧?.群号 === 这条.号码 && 旧.端点 === 端点 ? 旧.ids : []), ...引用ids.map(String), String(消息id)])].filter(x => /^-?\d+$/.test(x)).slice(-300)
         const 引用 = { id: '', 最新: String(消息id), ids, 群号: 这条.号码, 端点 }
         群可引用记录.set(键, 引用)
-        群引用候选.set(id, { ...引用 })
+        群引用候选.set(id, { ...引用, 唤醒 })
         if (群引用候选.size > 300) 群引用候选.delete(群引用候选.keys().next().value)
       }
       if (这条.类型 === '群' && 这条.读取间隔分 > 0) 群待完成.add(会话键(这间))
@@ -3123,11 +3139,7 @@ export function apply(ctx) {
       已受理?.() // 先记宿主受理，不让后面的 flush 或卸载延迟去重落盘
       if (收消息信号?.aborted) return { ok: true, 说: '转入后收消息已停止' }
       // ⭐ 0.9.9：记「哪个聊天、什么类型、有没有点名」—— 门槛和外发都要用
-      唤醒时间.set(会话键(这间), {
-        时: Date.now(),
-        类型: String((这条 && 这条.类型) || '私聊'),
-        点名: Boolean(点名),
-      })
+      唤醒时间.set(会话键(这间), 唤醒)
       try {
         if (ctx.sessions && typeof ctx.sessions.flush === 'function') await ctx.sessions.flush(agent.session)
       } catch (error) {}
@@ -3163,6 +3175,12 @@ export function apply(ctx) {
   // ⭐ 0.9.9：唤醒信息从「一个时间戳」升级成 { 时, 类型, 点名 }
   //   —— 因为门槛要能分辨「这轮是私聊还是群」「有没有人 @ 我 / 引用我」
   const 唤醒时间 = new Map()   // 会话键 -> { 时, 类型: '私聊'|'群', 点名: boolean }
+  function 取本轮唤醒(键) {
+    // 压缩或重试期间可能有后续来信排队，按当前 DSH 消息 ID 取点名状态。
+    const 醒 = 本轮引用.get(键)?.唤醒 || 唤醒时间.get(键)
+    if (醒 === 唤醒时间.get(键)) 唤醒时间.delete(键)
+    return 醒
+  }
   // ⭐ 1.0.1：唤醒消费掉之后留一条「尾巴」——同一次 QQ 触发的后续轮次还算 QQ 起的头
   const 尾巴 = new Map()       // 会话键 -> 到什么时候（毫秒时间戳）
   // ⭐ 1.4.4：这一轮的 user 消息是**谁发起的** —— source.kind。
@@ -3370,24 +3388,21 @@ export function apply(ctx) {
     async execute(args) {
       const 配置 = 读配置()
       const 这行 = (配置.绑定 || []).find((b) => 会话键(b.会话) === sid) || null
+      const 醒 = 取本轮唤醒(sid)
       // ⭐ 0.9.9：门槛**只对群有效**。私聊一行根本没有门槛开关，调了也一律放行。
       if (!这行 || 这行.类型 !== '群' || !effectiveGroupRules(这行, 配置).门槛) {
-        唤醒时间.delete(sid)
         return { ok: true, 说: '这个聊天没开门槛（门槛只对群有效），正常回就行。' }
       }
-      const 醒 = 唤醒时间.get(sid) || null
       if (!(醒 && 醒.时 && Date.now() - 醒.时 < QqWalake窗口)) {
         return { ok: true, 说: '这一轮不是 QQ 消息叫起来的，正常回就行。' }
       }
       // ⭐ 0.9.9（别处报的「群里 @ 大肥鱼 不理人」）：**点了名的直接放行**，不让模型犹豫。
       if (醒.点名) {
-        唤醒时间.delete(sid)
         记账('回复门槛：这轮点了名（@ 我 / 引用我），直接放行（' + 短id(sid) + '）')
         return { ok: true, 说: '这条点了你的名（或引用了你的话），就是冲你来的，直接正常回。' }
       }
       // 唤醒类型不是群（极少见：同一间会话既绑私聊又绑群）→ 也放行
       if (醒.类型 && 醒.类型 !== '群') {
-        唤醒时间.delete(sid)
         return { ok: true, 说: '这一轮是私聊叫的，不用判，正常回。' }
       }
       // ⚠️ 2026-10-25：模型有时把布尔传成字符串 "false"，严格 !== false 会判成"要正常回"。
@@ -3395,10 +3410,8 @@ export function apply(ctx) {
       const 值 = args ? args.reply : undefined
       const 不接 = 值 === false || 值 === 0 || String(值).toLowerCase() === 'false' || String(值) === '0'
       if (!不接) {
-        唤醒时间.delete(sid)
         return { ok: true, 说: '好，这条是冲我来的，正常回' }
       }
-      唤醒时间.delete(sid)
       静默轮.add(sid)
       const 理由 = String((args && args.reason) || '').trim()
       记账('回复门槛：判定这条不是在跟我说话 → 这轮不回 QQ（' + 短id(sid) + '）' + (理由 ? '，理由：' + 理由 : ''))
@@ -4868,12 +4881,46 @@ export function apply(ctx) {
     return () => { 鱼粮阈值.dispose(); if (typeof off === 'function') off() }
   }, 'qq-bridge: 鱼粮阈值')
 
+  const 压缩冷却 = new WeakMap()
+  ctx.effect(() => ctx.on('agent/pre-step', async ({ agent, step, messages, signal }, next) => {
+    if (step !== 1 || signal?.aborted || !messages?.some(message => message.source?.kind === 'qq')) return next()
+    const session = agent.session
+    const 配置 = 读配置()
+    if (!配置.总开关 || !exclusiveBinding(配置.绑定, session.id) || Date.now() < (压缩冷却.get(session) || 0)) return next()
+    try {
+      const meter = ctx.get?.('tokenMeter')
+      const compaction = ctx.get?.('compaction')
+      if (meter?.measure && compaction?.compactRegion) {
+        const 计量 = meter.measure(session)
+        const 范围 = 待压缩范围(session, 计量)
+        if (范围) {
+          const 超时 = AbortSignal.timeout(120000)
+          await compaction.compactRegion(范围.start, 范围.end, agent, signal ? AbortSignal.any([signal, 超时]) : 超时)
+          记账('QQ 上下文已压缩（' + 短id(session.id) + '），压缩前约 ' + 计量.totalTokens + ' Token')
+        }
+      }
+    } catch {
+      if (!signal?.aborted) {
+        压缩冷却.set(session, Date.now() + 5 * 60000)
+        记账('QQ 上下文压缩失败（' + 短id(session.id) + '），继续处理消息，5 分钟内不重复压缩')
+      }
+    }
+    return next()
+  }, { global: true }), 'qq-bridge: 长上下文自动压缩')
+
   const 恢复请求 = new WeakSet()
   ctx.effect(() => ctx.on('llm/stream', (options, next) => {
     const sid = 会话键(options.sessionId)
-    if (恢复请求.has(options) || !sid || !exclusiveBinding(读配置().绑定, sid)) return next()
+    if (恢复请求.has(options) || !sid || options.purpose === 'compaction') return next()
+    const 配置 = 读配置()
+    if (!exclusiveBinding(配置.绑定, sid)) return next()
     const agent = 找agent(sid)
+    const 来源 = 轮来源.get(sid)
+    const QQ回复 = 配置.总开关 && 本轮有QQ.has(sid) && !静默轮.has(sid) &&
+      options.messages?.findLast(message => message.source?.kind === 'qq')
     return recoverResponse(options, next, {
+      retryEmpty: Boolean(QQ回复),
+      alreadyRetried: 来源?.已恢复 === true,
       llm: {
         resolveModelInfo: (...args) => ctx.llm.resolveModelInfo(...args),
         stream(request) { 恢复请求.add(request); return ctx.llm.stream(request) },
@@ -4884,7 +4931,10 @@ export function apply(ctx) {
         return start < 0 ? options.messages.some(message => message.role === 'tool')
           : events.slice(start + 1).some(event => event.type === 'tool/result')
       },
-      retry: problem => 记账('输出保护：' + problem + '，清理异常上下文并尝试恢复一次（' + 短id(sid) + '）'),
+      retry(problem) {
+        if (QQ回复 && 来源) 来源.已恢复 = true
+        记账('输出保护：' + problem + '，清理异常上下文并尝试恢复一次（' + 短id(sid) + '）')
+      },
       failed(problem) {
         异常轮.add(sid)
         上一轮们.set(sid, 空轮())

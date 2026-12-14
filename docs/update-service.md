@@ -8,6 +8,8 @@
 - GitHub 正式版：`RabbitStudioChino/dsh-big-fish-aio` 的 main，正式版本与 npm 一致。
 - 私有内测：`CHINOSAMAAA/dsh-big-fish-aio-demo` 的 main，通过 Token 检查完整 SHA，支持同版本新提交。
 
+在 GitHub 渠道可配置运行 DSH 的机器上的 HTTP 或 HTTPS 回环代理，例如 `http://127.0.0.1:7890`。也可填写 `127.0.0.1:7890` 或只填写 HTTP 代理端口 `7890`。保存前通过该代理读取 GitHub API 限流状态并验证 Git 查询，匿名配额耗尽时仍可验证连接。失败时保留原设置，留空保存可清除。正式版与内测版共享此配置，覆盖手动及自动检查和安装拉取。国内镜像独立请求。
+
 继续校验包名、版本、目标 SHA、允许来源、安装包体积与镜像 SHA-512；保留 Token 鉴权、跨渠道确认、安装串行、开发副本保护和失败状态。安装前前端复查目标，服务端在安装锁内再次复查 expectedTarget。目标变化时刷新版本并提示再次点击确认，不自动打开日志。
 
 后端共享渠道检查缓存和进行中的请求，失败短缓存；前端启动、约三十分钟轮询及窗口恢复时补查，保留随机偏移和失败退避。npm / GitHub JSON 读取继续支持超时、大小限制和 ETag / 304。读取失败不得伪装为没有更新。
@@ -76,6 +78,7 @@ package.json.version 是唯一版本真源，不另维护 latest/version.json �
 所有接口保留宿主鉴权、同源和方法检查。
 
 - `GET /dsh-big-fish-aio/version`：安装来源、版本、完整提交，以及安装成功并重载后尚未关闭的 postUpdate。
+- `POST /dsh-big-fish-aio/github-proxy`：验证并保存 `proxy`，传空字符串清除。已保存地址可从 `/version` 的 `githubProxy` 读取。
 - `GET /dsh-big-fish-aio/update?channel=mirror|github|beta`：直接渠道检查结果；refresh=1 强制复查。
 - `POST /dsh-big-fish-aio/install?channel=...`：安装，接受 confirmSourceChange、operationId 和 expectedTarget。
 - `GET /dsh-big-fish-aio/changelog?releaseId=v1.0.0`：本地随包日志，省略版本时读取当前包版本。

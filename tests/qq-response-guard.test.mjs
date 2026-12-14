@@ -58,6 +58,7 @@ test('QQ bridge blocks the whole bad turn and lets the next valid turn through',
     const ctx = {
       effect(fn) { const off = fn(); if (off) offs.push(off) },
       on(name, fn) { hooks.set(name, fn); return () => {} }, interval: () => () => {},
+      get(name) { return this[name] },
       llm: { resolveModelInfo: async () => ({ reasoning: { efforts: [{ id: 'off' }] } }), stream: () => [{ type: 'text-delta', index: 0, text: '好。'.repeat(12) }] },
       agents: { list: () => [agent], get: () => agent }, sessions: { list: () => [] }, logger: { info() {} },
       webServer: { register: () => () => {} },
@@ -113,6 +114,48 @@ test('QQ bridge blocks the whole bad turn and lets the next valid turn through',
     end(4)
     for (let i = 0; i < 20; i++) await new Promise(setImmediate)
     assert.equal(sent.length, 2)
+
+    // Only a real QQ reply should trigger empty-output recovery, even with the same session ID.
+    const incoming = { role: 'user', source: { kind: 'qq' }, content: [{ type: 'text', text: '收到了吗' }] }
+    event('turn/start', { turn: 5 })
+    event('user/message', incoming)
+    const options = { sessionId: agent.session.id, messages: [incoming] }
+    assert.equal(middleware({ ...options, purpose: 'compaction' }, () => emptyReply), emptyReply)
+    assert.deepEqual(await Array.fromAsync(middleware({ ...options, messages: [] }, () => emptyReply)), emptyReply)
+    assert.equal(recoveryCalls, 1)
+    assert.deepEqual(await Array.fromAsync(middleware(options, () => emptyReply)), finalReply)
+    assert.equal(recoveryCalls, 2)
+    await assert.rejects(Array.fromAsync(middleware(options, () => emptyReply)), { code: 'QQ_OUTPUT_BLOCKED' })
+    assert.equal(recoveryCalls, 2)
+    assert.equal(cancellations.length, 2)
+    end(5)
+
+    const preStep = hooks.get('agent/pre-step')
+    const calls = []
+    const kinds = ['system/message', 'user/message', 'assistant/message', 'tool/result', 'assistant/message', 'user/message', 'assistant/message']
+    agent.session.eventAt = seq => ({ type: kinds[seq / 10], data: { source: { kind: 'qq' } } })
+    const nodes = [1000, 10000, 2000, 80000, 1000, 1000, 33000].map((tokens, i) => ({ seq: i * 10, tokens }))
+    let totalTokens = 127999
+    ctx.tokenMeter = { measure: () => ({ totalTokens, nodes }) }
+    ctx.compaction = { async compactRegion(start, end, owner, signal) {
+      calls.push([start, end, owner === agent, signal.aborted])
+    } }
+    const run = (overrides = {}) => preStep({ agent, step: 1, messages: [incoming], ...overrides }, () => 'continue')
+    assert.equal(await run(), 'continue')
+    totalTokens = 128000
+    await run({ step: 2 })
+    await run({ messages: [{ source: { kind: 'user' } }] })
+    await run({ agent: { session: { ...agent.session, id: 'unbound' } } })
+    await run({ signal: AbortSignal.abort() })
+    assert.equal(calls.length, 0)
+    assert.equal(await run(), 'continue')
+    assert.deepEqual(calls, [[10, 40, true, false]])
+    agent.session.requestContext = () => ({ contextWindow: 100000 })
+    totalTokens = 60000
+    ctx.compaction.compactRegion = async () => { calls.push('failure'); throw new Error('test') }
+    assert.equal(await run(), 'continue')
+    assert.equal(await run(), 'continue')
+    assert.deepEqual(calls.slice(1), ['failure'])
   } finally {
     for (const off of offs.reverse()) off()
     globalThis.fetch = oldFetch
@@ -129,6 +172,37 @@ const finalReply = [
   { type: 'finish', reason: { kind: 'stop' } },
 ]
 const looping = [{ type: 'reasoning-delta', index: 0, text: '好。'.repeat(20) }]
+const emptyReply = [
+  { type: 'block-end', index: 0, block: { type: 'reasoning', text: '准备回复' } },
+  { type: 'finish', reason: { kind: 'stop' } },
+]
+
+test('reasoning-only, blank and provider-empty replies recover once without publishing the failed attempt', async () => {
+  for (const chunks of [emptyReply, [{ type: 'text-delta', text: '  \n' }, emptyReply[1]],
+    [{ type: 'finish', reason: { kind: 'error', failure: { code: 'EMPTY_RESPONSE' } } }]]) {
+    let retries = 0
+    const result = await Array.fromAsync(recoverResponse({ messages: [] }, () => chunks, {
+      llm: { resolveModelInfo: async () => ({}), stream: () => finalReply },
+      toolsCompleted: () => false, retry() { retries++ }, failed: assert.fail,
+    }))
+    assert.deepEqual(result, finalReply)
+    assert.equal(retries, 1)
+  }
+})
+
+test('image, tool, interrupted, refused and intentionally silent results do not force a reply', async () => {
+  for (const chunks of [
+    [{ type: 'block-end', block: { type: 'image', attachment: 'test' } }, emptyReply[1]],
+    [{ type: 'block-end', block: { type: 'tool-call', name: 'qq_reply_gate' } }, emptyReply[1]],
+    [{ type: 'finish', reason: { kind: 'aborted' } }],
+    [{ type: 'finish', reason: { kind: 'error', failure: { code: 'CONTENT_REFUSED' } } }],
+    emptyReply,
+  ]) {
+    assert.deepEqual(await Array.fromAsync(recoverResponse({}, () => chunks, {
+      retryEmpty: chunks !== emptyReply, toolsCompleted: assert.fail, retry: assert.fail, failed: assert.fail,
+    })), chunks)
+  }
+})
 
 test('recovery cleans historical contamination while preserving tool calls and results', () => {
   const options = Object.freeze({ messages: Object.freeze([
@@ -209,7 +283,7 @@ test('recovery before any completed tool can still perform the requested operati
   const call = [
     { type: 'block-start', index: 0, blockType: 'tool-call' },
     { type: 'block-end', index: 0, block: { type: 'tool-call', id: 'one-call', name: 'memo', arguments: '{}' } },
-    { type: 'finish', reason: { kind: 'stop' } },
+    { type: 'finish', reason: { kind: 'tool-calls' } },
   ]
   const result = await Array.fromAsync(recoverResponse({ messages: [], tools }, () => [...call.slice(0, 2), ...looping], {
     llm: { resolveModelInfo: async () => ({}), stream(request) { assert.equal(request.tools, tools); return call } },

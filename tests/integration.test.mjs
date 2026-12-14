@@ -39,6 +39,8 @@ test('整合包只注册一个侧栏和主面板，按顺序挂载所有页签',
   const updates = panels[10].children[0].type
   const compatReact = [null, false, 'mirror', false, '', '']; index = 0; React.useState = () => [compatReact[index++], () => {}]; React.useEffect = () => {}
   const htmlTree = JSON.stringify(updates())
+  assert.ok(htmlTree.includes('大肥鱼超进化！'))
+  assert.equal(htmlTree.includes('配置本地代理'), false)
   assert.equal(htmlTree.includes('本项目子仓库'), false)
   assert.equal(htmlTree.includes('实际内置版本'), false)
   const meta = JSON.parse(read('../package.json'))
@@ -52,6 +54,7 @@ test('整合包只注册一个侧栏和主面板，按顺序挂载所有页签',
   const errorReact = [{ ok: false, error: '连接更新服务超时', hasUpdate: false, ahead: false, latest: null }, false, 'github', false, '', '']
   index = 0; React.useState = () => [errorReact[index++], () => {}]
   const errorTree = JSON.stringify(updates())
+  assert.ok(errorTree.includes('配置本地代理'))
   assert.ok(errorTree.includes('检查失败'))
   assert.ok(errorTree.includes('连接更新服务超时'))
   assert.equal(errorTree.includes('已是最新版本'), false)
@@ -164,7 +167,7 @@ test('Host 统一加载四个子插件并注册整合包更新路由', async () 
     host.apply({ provide() {}, on() {}, interval() {}, plugin: p => plugins.push(p.name), effect: fn => fn(), webServer: { register: route => routes.push(route.path) } })
     assert.deepEqual(plugins, ['memory', 'qq-bridge', 'feiyu-mood', 'speak-up'])
     const scheduleRoutes = ['/invoke/schedule/list_sessions', '/invoke/schedule/create', '/invoke/schedule/disable', '/invoke/schedule/remove', '/scheduled-messages', '/scheduled-messages/create', '/scheduled-messages/enabled', '/scheduled-messages/remove'].map(path => '/dsh-big-fish-aio/open-platform' + path)
-    assert.deepEqual(routes.filter(path => !path.includes('/bigfish/exec-')), [...bigfishImages.map(bigfishImageUrl), '/dsh-big-fish-aio/bigfish/welcome.png', '/dsh-big-fish-aio/bigfish/update.png', ...Object.values(reportBackgrounds).flat().map(reportBackgroundUrl), '/dsh-big-fish-aio/open-platform/catalog', '/dsh-big-fish-aio/open-platform/openapi.json', '/dsh-big-fish-aio/open-platform/connect', '/dsh-big-fish-aio/open-platform/apis', '/dsh-big-fish-aio/open-platform/remove', '/dsh-big-fish-aio/open-platform/invoke/dsh_account/balance', '/dsh-big-fish-aio/open-platform/invoke/skills/list_capabilities', ...scheduleRoutes, '/dsh-big-fish-aio/version', '/dsh-big-fish-aio/update', '/dsh-big-fish-aio/install', '/dsh-big-fish-aio/beta', '/dsh-big-fish-aio/channel', '/dsh-big-fish-aio/install-status', '/dsh-big-fish-aio/releases', '/dsh-big-fish-aio/changelog', '/dsh-big-fish-aio/reminder'])
+    assert.deepEqual(routes.filter(path => !path.includes('/bigfish/exec-')), [...bigfishImages.map(bigfishImageUrl), '/dsh-big-fish-aio/bigfish/welcome.png', '/dsh-big-fish-aio/bigfish/update.png', ...Object.values(reportBackgrounds).flat().map(reportBackgroundUrl), '/dsh-big-fish-aio/open-platform/catalog', '/dsh-big-fish-aio/open-platform/openapi.json', '/dsh-big-fish-aio/open-platform/connect', '/dsh-big-fish-aio/open-platform/apis', '/dsh-big-fish-aio/open-platform/remove', '/dsh-big-fish-aio/open-platform/invoke/dsh_account/balance', '/dsh-big-fish-aio/open-platform/invoke/skills/list_capabilities', ...scheduleRoutes, '/dsh-big-fish-aio/version', '/dsh-big-fish-aio/update', '/dsh-big-fish-aio/install', '/dsh-big-fish-aio/beta', '/dsh-big-fish-aio/channel', '/dsh-big-fish-aio/github-proxy', '/dsh-big-fish-aio/install-status', '/dsh-big-fish-aio/releases', '/dsh-big-fish-aio/changelog', '/dsh-big-fish-aio/reminder'])
     assert.ok(host.inject.includes('llm') && host.inject.includes('attachments'))
   } finally { if (previous === undefined) delete process.env.DSH_HOME; else process.env.DSH_HOME = previous; rmSync(home, { recursive: true, force: true }) }
 })

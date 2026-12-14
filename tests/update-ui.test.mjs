@@ -16,10 +16,12 @@ test('正式渠道直接切换，内测先提示再确认切换，Token 支持�
   let stateCursor = 0, refCursor = 0, effectCursor = 0, effects = []
   let pendingCheck = null, pendingInstall = null
   let installedChannel = 'mirror', confirm = false, betaFailure = true, betaConfigured = false
+  let githubProxy = '', proxyFailure = true
   const h = (type, props, ...children) => ({ type, props, children })
   const sandbox = {
     setTimeout: () => 1, clearTimeout() {},
-    h, META: { upstreamCompatibility: [] }, FishSelect: function FishSelect() {}, FishModal() {}, Glyph() {}, link: h,
+    h, META: { upstreamCompatibility: [] }, FishSelect: function FishSelect() {}, FishModal() {}, FishInput() {}, Glyph() {}, link: h,
+    button: (label, onClick, primary, disabled) => h('button', { onClick, disabled }, label),
     标记更新后重开() {}, 清除更新后重开() {}, 重开面板() {},
     React: {
       useState(initial) {
@@ -44,7 +46,12 @@ test('正式渠道直接切换，内测先提示再确认切换，Token 支持�
       if (url.includes('/beta') && betaFailure) throw Error('Token 验证失败')
       if (url.includes('/beta')) betaConfigured = true
       if (url.includes('/install?')) installedChannel = new URL(url, 'http://localhost').searchParams.get('channel')
-      if (url.includes('/version')) return { ok: true, channel: installedChannel, installedChannel, betaConfigured, displayVersion: '0.5.1' }
+      if (url.includes('/github-proxy')) {
+        if (proxyFailure) throw Error('本地代理不可用')
+        githubProxy = body.proxy
+        return { ok: true, githubProxy }
+      }
+      if (url.includes('/version')) return { ok: true, channel: installedChannel, installedChannel, betaConfigured, githubProxy, displayVersion: '0.5.1' }
       const channel = new URL(url, 'http://localhost').searchParams.get('channel')
       return { ok: true, latest: '0.5.1', hasUpdate: false, sourceChanged: channel !== installedChannel,
         switchRequired: (channel === 'mirror') !== (installedChannel === 'mirror'), canInstall: true, installedChannel, channel }
@@ -71,6 +78,31 @@ test('正式渠道直接切换，内测先提示再确认切换，Token 支持�
   select('github'); await flush(); render(); await flush()
   assert.equal(confirmations.length, 0)
   assert.equal(render().find(node => node.props?.id === 'fish-update-channel').props.value, 'github')
+  const controls = render().find(node => node.props?.className === 'fish-channel-controls')
+  assert.equal(controls.children[1].children[0], '配置本地代理')
+  await button('配置本地代理').props.onClick()
+  const proxyInput = () => render().find(node => node.props?.id === 'fish-proxy-address')
+  const saveProxy = () => render().find(node => node.props?.['aria-labelledby'] === 'fish-proxy-title').props.onSubmit({ preventDefault() {} })
+  assert.equal(proxyInput().props.placeholder, 'http://127.0.0.1:7890')
+  assert.ok(render().some(node => node.children.includes('配置本地代理可在开启魔法时更快拉取到 GitHub 仓库的更新')))
+  proxyInput().props.onChange({ target: { value: 'http://127.0.0.1:7890' } })
+  await saveProxy()
+  assert.match(notices.at(-1).text, /本地代理不可用/)
+  assert.ok(proxyInput(), '校验失败时保留输入以便修改')
+  proxyFailure = false
+  const beforeSuccess = notices.length
+  await saveProxy()
+  assert.equal(notices.length, beforeSuccess, '等待配置弹窗卸载后再发出全局通知')
+  assert.equal(proxyInput(), undefined)
+  assert.equal(notices.at(-1).text, '本地代理配置成功，已应用于 GitHub 仓库和内测版')
+  assert.equal(notices.at(-1).options.tone, 'success')
+  assert.ok(calls.at(-1).url.endsWith('/update?channel=github&refresh=1'))
+  await flush()
+  render()
+  assert.equal(notices.length, beforeSuccess + 1)
+  await button('配置本地代理').props.onClick()
+  assert.equal(proxyInput().props.value, githubProxy)
+  button('取消').props.onClick()
   await button('立即更新').props.onClick()
   assert.equal(confirmations[0].description, '是否切换项目拉取方式，可能会因为网络问题拉取失败')
   assert.equal(calls.filter(call => call.url.includes('/install?')).length, 0)
@@ -109,6 +141,7 @@ test('正式渠道直接切换，内测先提示再确认切换，Token 支持�
   nodes = render(); await flush()
   assert.equal(nodes.some(node => node.props?.role === 'dialog'), false)
   assert.equal(nodes.find(node => node.props?.id === 'fish-update-channel').props.value, 'beta')
+  assert.equal(button('配置本地代理'), undefined)
   select('mirror'); await flush(); render(); await flush()
   select('beta'); await flush()
   assert.equal(confirmations.at(-1).confirmText, '确认切换')

@@ -847,6 +847,9 @@ function Updates({ notify, versionInfo, onVersionInfo } = {}) {
   const [betaOpen, setBetaOpen] = React.useState(false)
   const [token, setToken] = React.useState('')
   const [betaError, setBetaError] = React.useState('')
+  const [proxyDraft, setProxyDraft] = React.useState(null)
+  const [proxyBusy, setProxyBusy] = React.useState(false)
+  const proxyNotice = React.useRef(null)
   const requestId = React.useRef(0)
   const installing = React.useRef(false)
   const check = async (force = true) => {
@@ -890,6 +893,13 @@ function Updates({ notify, versionInfo, onVersionInfo } = {}) {
     else void check(false)
     return () => FISH_UPDATE.listeners.delete(receive)
   }, [channel])
+  React.useEffect(() => {
+    if (proxyDraft !== null || !proxyNotice.current) return
+    // 等弹窗卸载后再通知，避免全局提示还挂在正在关闭的弹窗内。
+    tell(proxyNotice.current, { tone: 'success' })
+    proxyNotice.current = null
+    void check(true)
+  }, [proxyDraft])
   const canUpdate = Boolean(update?.ok && (update.hasUpdate || update.sourceChanged))
   const installedBeta = versionInfo?.installedChannel === 'beta'
   const installedVersion = versionInfo?.version || versionInfo?.displayVersion || META.version
@@ -927,7 +937,37 @@ function Updates({ notify, versionInfo, onVersionInfo } = {}) {
     } catch (e) { setBetaError(e.message) }
     finally { setBusy(false) }
   }
+  const openProxy = async () => {
+    setProxyBusy(true)
+    try {
+      const info = await request('/dsh-big-fish-aio/version')
+      setProxyDraft(info.githubProxy || '')
+    } catch (e) { tell('读取本地代理设置失败：' + e.message, { tone: 'error' }) }
+    finally { setProxyBusy(false) }
+  }
+  const saveProxy = async e => {
+    e.preventDefault()
+    if (proxyBusy) return
+    setProxyBusy(true)
+    try {
+      const result = await request('/dsh-big-fish-aio/github-proxy', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ proxy: proxyDraft.trim() }) })
+      proxyNotice.current = result.githubProxy ? '本地代理配置成功，已应用于 GitHub 仓库和内测版' : '已清除本地代理'
+      setProxyDraft(null)
+    } catch (e) { tell('本地代理未保存：' + e.message, { tone: 'error' }) }
+    finally { setProxyBusy(false) }
+  }
   return h('div', { className: 'fish-updates' },
+    proxyDraft != null ? h(FishModal, { className: 'fish-modal', onCancel: () => { if (!proxyBusy) setProxyDraft(null) } },
+      h('form', { className: 'fish-modal-card', role: 'dialog', 'aria-modal': 'true', 'aria-labelledby': 'fish-proxy-title', 'aria-describedby': 'fish-proxy-desc', onSubmit: saveProxy },
+        h('h2', { id: 'fish-proxy-title' }, '配置本地代理'),
+        h('p', { id: 'fish-proxy-desc', className: 'fish-modal-desc' }, '配置本地代理可在开启魔法时更快拉取到 GitHub 仓库的更新'),
+        h('label', { htmlFor: 'fish-proxy-address' }, '本地代理地址'),
+        h(FishInput, { id: 'fish-proxy-address', placeholder: 'http://127.0.0.1:7890', autoComplete: 'off', autoFocus: true, spellCheck: false, maxLength: 255,
+          value: proxyDraft, disabled: proxyBusy, onChange: e => setProxyDraft(e.target.value) }),
+        h('p', { className: 'fish-modal-desc' }, '留空保存可清除代理。'),
+        h('div', { className: 'fish-modal-actions' },
+          h('button', { type: 'button', className: 'fish-button fish-modal-cancel', disabled: proxyBusy, onClick: () => setProxyDraft(null) }, '取消'),
+          h('button', { type: 'submit', className: 'fish-button fish-primary', disabled: proxyBusy }, proxyBusy ? '正在验证…' : '保存')))) : null,
     betaOpen ? h(FishModal, { className: 'fish-modal' },
       h('form', { className: 'fish-modal-card', role: 'dialog', 'aria-modal': 'true', 'aria-labelledby': 'fish-beta-title', 'aria-describedby': 'fish-beta-desc', onSubmit: connectBeta,
         onKeyDown: e => { if (e.key === 'Escape' && !busy) { setBetaOpen(false); setToken('') } } },
@@ -946,20 +986,22 @@ function Updates({ notify, versionInfo, onVersionInfo } = {}) {
         h('span', { className: 'fish-kicker' }, 'UPGRADE · 版本更新'),
         h('div', { className: 'fish-update-heading' },
           h('div', null,
-            h('h2', null, '大肥鱼版本更新'),
+            h('h2', null, '大肥鱼超进化！'),
             h('p', { className: 'fish-update-desc fish-muted' }, '正式版可使用国内镜像或 GitHub 仓库，内测版需要私有仓库授权。')),
           h('div', { className: 'fish-update-badges' },
             h('p', { className: 'fish-update-status fish-installed-version', 'aria-label': '当前安装版本', title: installedCommit || undefined },
               '当前版本 v' + installedVersion + (installedCommit ? ' · ' + installedCommit.slice(0, 8) : '')),
             h('p', { className: 'fish-update-status', role: 'status', 'aria-live': 'polite', title: update?.error || undefined }, h('span', { className: 'fish-update-dot' }), status))),
         h('div', { className: 'fish-update-controls' },
-          h('label', { className: 'fish-channel-field', htmlFor: 'fish-update-channel' },
-            h('span', null, '更新渠道'),
-            h(FishSelect, {
-              id: 'fish-update-channel', 'aria-label': '更新渠道', value: channel || 'mirror', disabled: busy || !channel,
-              onChange: e => { void changeChannel(e.target.value) },
-            }, h('option', { value: 'mirror' }, '国内镜像'), h('option', { value: 'github' }, 'GitHub 仓库'), h('option', { value: 'beta' }, '内测版'))),
-          channel === 'beta' ? h('button', { type: 'button', className: 'fish-button', disabled: busy, onClick: () => { setToken(''); setBetaError(''); setBetaOpen(true) } }, '更新 Token') : null,
+          h('div', { className: 'fish-channel-controls' },
+            h('label', { className: 'fish-channel-field', htmlFor: 'fish-update-channel' },
+              h('span', null, '更新渠道'),
+              h(FishSelect, {
+                id: 'fish-update-channel', 'aria-label': '更新渠道', value: channel || 'mirror', disabled: busy || proxyBusy || !channel,
+                onChange: e => { void changeChannel(e.target.value) },
+              }, h('option', { value: 'mirror' }, '国内镜像'), h('option', { value: 'github' }, 'GitHub 仓库'), h('option', { value: 'beta' }, '内测版'))),
+            channel === 'github' ? button('配置本地代理', openProxy, false, proxyBusy) : null,
+            channel === 'beta' ? button('更新 Token', () => { setToken(''); setBetaError(''); setBetaOpen(true) }, false, busy) : null),
           h('div', { className: 'fish-update-operations' },
             h('button', {
               type: 'button',

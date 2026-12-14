@@ -1,0 +1,58 @@
+{
+  "schemaVersion": 1,
+  "releaseId": "v1.2.1",
+  "version": "1.2.1",
+  "channel": "stable",
+  "title": "大肥鱼 1.2.1",
+  "publishedAt": "2026-12-14T10:48:48.465Z",
+  "summary": "注意：自动压缩需要 DSH 宿主支持，压缩与空回复重试会产生额外的模型调用费用。",
+  "sections": [
+    {
+      "id": "qq",
+      "title": "QQ 互通",
+      "items": [
+        {
+          "id": "qq.empty_retry",
+          "title": "新增空回复自动重试",
+          "description": "当模型返回空白内容、仅有思考过程或未生成有效回复时，每轮最多自动重试一次。保留已执行的工具结果，避免重复操作。回复门槛判定为不回复的消息不会触发重试。"
+        },
+        {
+          "id": "qq.context_compaction",
+          "title": "新增长对话自动压缩",
+          "description": "当会话达到 128,000 Token 或模型上下文窗口的 60%（取较小值）时，自动将较早的对话整理为摘要，保留近期对话原文、原始会话记录和 RAG 记忆库。压缩失败时继续处理来信，5 分钟内不再尝试压缩该会话。"
+        },
+        {
+          "id": "qq.group_reply_gate",
+          "title": "优化群聊点名与回复判定",
+          "description": "每轮独立判断 @、引用和消息来源，避免连续来信、上下文压缩或重试期间出现点名状态错乱，导致漏回或误回。"
+        },
+        {
+          "id": "qq.local_reply",
+          "title": "修复本地回复误发至 QQ 的问题",
+          "description": "避免空回复、取消生成、静默回复或上下文压缩影响下一轮消息的转发判定。"
+        }
+      ]
+    },
+    {
+      "id": "updates",
+      "title": "大肥鱼超进化！",
+      "items": [
+        {
+          "id": "updates.github_proxy",
+          "title": "新增 GitHub 本地代理设置",
+          "description": "在「更新渠道 → GitHub 仓库」中点击「配置本地代理」，支持填写本机 HTTP 或 HTTPS 代理地址，也可直接填写端口号。正式版与内测版共享代理设置，适用于手动检查、自动检查和更新安装，国内镜像不受影响。"
+        },
+        {
+          "id": "updates.proxy_validation",
+          "title": "新增代理连通性验证",
+          "description": "保存前自动验证 GitHub API 和 Git 连接，验证失败时保留原有配置。保存成功后自动重新检查更新，留空保存即可清除代理。"
+        },
+        {
+          "id": "updates.github_rate_limit",
+          "title": "优化 GitHub 限流兼容性",
+          "description": "避免因 GitHub 匿名 API 请求额度耗尽而误判本地代理不可用，支持通过 Git 查询最新提交。"
+        }
+      ]
+    }
+  ]
+}

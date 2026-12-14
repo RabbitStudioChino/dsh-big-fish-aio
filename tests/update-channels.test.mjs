@@ -4,6 +4,9 @@ import { mkdtempSync, mkdirSync, readFileSync, writeFileSync, rmSync, existsSync
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { Readable } from 'node:stream'
+import { createServer } from 'node:http'
+import { once } from 'node:events'
+import { ProxyAgent } from 'undici'
 import childProcess from 'node:child_process'
 import { gunzipSync } from 'node:zlib'
 import { createSelfUpdate } from '../lib/selfupdate.mjs'
@@ -211,6 +214,92 @@ test('凭据和渠道接口复用管理鉴权、同源、JSON 与大小校验，
     assert.equal(JSON.parse(readFileSync(config, 'utf8')).token, TOKEN)
   }
   assert.equal(statSync(config).mode & 0o777, 0o600)
+})
+
+test('代理校验后持久化，正式和内测更新共享代理，国内镜像与清除后的检查直连', async t => {
+  const { updater, root, config } = fixture(t)
+  const { invoke } = routes(updater)
+  const proxy = 'http://127.0.0.1:7890'
+  const stable = 'RabbitStudioChino/dsh-big-fish-aio'
+  const stableMeta = { ...META, version: '1.1.0' }
+  const git = [], http = []
+  let limited = true, probeFailed = false
+  t.mock.method(childProcess, 'execFile', (command, args, options, callback) => {
+    const url = args.find(arg => arg.startsWith('https://github.com/'))
+    if (url) {
+      git.push({ url, args })
+      assert.deepEqual(args.slice(0, 2), ['-c', `http.${url}.proxy=${probeFailed ? 'http://127.0.0.1:7892' : proxy}`])
+      assert.equal(options.env.NO_PROXY, '')
+      if (url.includes(REPOSITORY)) assert.match(options.env.GIT_CONFIG_VALUE_0, /^Authorization: Basic /)
+    }
+    if (args.includes('ls-remote')) return callback(null, `${COMMIT}\trefs/heads/main\n`, '')
+    if (args.includes('show')) return callback(null, JSON.stringify(stableMeta), '')
+    if (args.includes('archive')) writeFileSync(args[args.indexOf('-o') + 1], 'proxy archive')
+    callback(null, '', '')
+  })
+  t.mock.method(globalThis, 'fetch', async (url, options) => {
+    http.push({ url, proxied: options.dispatcher instanceof ProxyAgent })
+    if (url.includes(REPOSITORY)) {
+      assert.equal(options.headers.authorization, 'Bearer ' + TOKEN)
+      return Response.json({ encoding: 'base64', content: Buffer.from(JSON.stringify(stableMeta)).toString('base64') })
+    }
+    if (url === 'https://api.github.com/rate_limit') {
+      return probeFailed ? new Response('', { status: 502 }) : Response.json({ resources: { core: { remaining: 0 } } })
+    }
+    if (url.includes('/git/ref/')) return limited ? new Response('', { status: 403 }) : Response.json({ object: { sha: COMMIT } })
+    return Response.json({ ...stableMeta, dist: { integrity: 'sha512-' + 'a'.repeat(86) + '==' } })
+  })
+
+  const save = value => invoke('/fish/github-proxy', { body: { proxy: value } })
+  assert.equal((await routes(updater, 401).invoke('/fish/github-proxy', { body: { proxy } })).status, 401)
+  for (const invalid of ['https://example.com', 'http://user:pass@127.0.0.1:7890', 'http://127.0.0.1:7890/path', 'socks5://127.0.0.1:7890']) {
+    assert.equal((await save(invalid)).status, 400)
+  }
+  assert.equal(http.length, 0)
+  assert.equal((await save('127.0.0.1:7890')).result.githubProxy, proxy)
+  assert.equal((await save('7890')).result.githubProxy, proxy)
+  probeFailed = true
+  assert.match((await save('127.0.0.1:7892')).result.error, /代理不可用/)
+  assert.equal(JSON.parse(readFileSync(config, 'utf8')).githubProxy, proxy)
+  probeFailed = false
+  assert.equal((await invoke('/fish/beta', { body: { token: TOKEN } })).status, 200)
+  const reloaded = createSelfUpdate({ packageRoot: root })
+  const ctx = { pluginManager: { installBundle: async path => {
+    assert.equal(readFileSync(path, 'utf8'), 'proxy archive')
+    return { applied: true }
+  } } }
+  assert.equal((await reloaded.version()).githubProxy, proxy)
+  assert.equal((await reloaded.check(false)).ok, true)
+  assert.equal((await reloaded.install(ctx, 'beta', { confirmSourceChange: true })).ok, true)
+  assert.equal((await reloaded.install(ctx, 'github', { confirmSourceChange: true })).ok, true)
+  assert.equal((await reloaded.check(true, 'mirror')).ok, true)
+  assert.deepEqual(git.filter(({ args }) => args.includes('fetch')).map(({ url, args }) => [url, args.at(-1)]), [
+    [`https://github.com/${REPOSITORY}.git`, COMMIT], [`https://github.com/${stable}.git`, COMMIT],
+  ])
+  assert.ok(http.every(({ url, proxied }) => proxied === !url.includes('registry.npmmirror.com')))
+  assert.equal((await save('')).result.githubProxy, '')
+  limited = false
+  assert.equal((await reloaded.check(false, 'github')).ok, true)
+  assert.equal(http.at(-1).proxied, false)
+})
+
+test('代理探测使用真实 HTTP CONNECT，失败时不保存也不尝试直连', async t => {
+  const { updater, config } = fixture(t)
+  const targets = []
+  const proxy = createServer()
+  proxy.on('connect', (req, socket) => {
+    targets.push(req.url)
+    socket.end('HTTP/1.1 502 Bad Gateway\r\nConnection: close\r\n\r\n')
+  })
+  t.after(() => proxy.close())
+  proxy.listen(0, '127.0.0.1')
+  await once(proxy, 'listening')
+  t.mock.method(childProcess, 'execFile', (_, args, options, callback) => callback(null, `${COMMIT}\trefs/heads/main\n`, ''))
+  const { invoke } = routes(updater)
+  const result = await invoke('/fish/github-proxy', { body: { proxy: `http://127.0.0.1:${proxy.address().port}` } })
+  assert.equal(result.status, 400)
+  assert.deepEqual(targets, ['api.github.com:443'])
+  assert.equal(existsSync(config), false)
 })
 
 test('损坏的更新配置拒绝覆盖，失败 Token 不落盘', async t => {

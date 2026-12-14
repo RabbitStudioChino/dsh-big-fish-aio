@@ -1583,13 +1583,26 @@
   border-top: 1px dashed var(--fish-line);
 }
 
+.big-fish .fish-channel-controls {
+  display: flex;
+  flex: 1 1 100%;
+  align-items: flex-end;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+}
+
 .big-fish .fish-channel-field {
   display: flex;
   flex: 0 1 310px;
   flex-direction: column;
   gap: 7px;
-  min-width: 250px;
+  min-width: min(100%, 150px);
   max-width: 100%;
+}
+
+.big-fish .fish-channel-controls:has(> button) .fish-channel-field {
+  flex: 1 1 150px;
+  max-width: 310px;
 }
 
 .big-fish .fish-channel-field > span {
@@ -1604,7 +1617,7 @@
 
 .big-fish .fish-channel-field .fish-select-input {
   width: 100%;
-  min-width: 250px;
+  min-width: 0;
 }
 
 .big-fish .fish-update-operations {
@@ -4063,6 +4076,11 @@
 
 .big-fish #fish-beta-token {
   width: 100%;
+}
+
+.big-fish form[aria-labelledby="fish-proxy-title"] .fish-input-box {
+  display: flex;
+  margin: 8px 0;
 }
 
 .big-fish .fish-version-pin:hover,

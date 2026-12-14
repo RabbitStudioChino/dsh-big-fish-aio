@@ -177,6 +177,7 @@ const 正文 = 模.提取正文({ content: [块('reasoning', '想一下'), 块('
 
 // ---------- 假 ctx ----------
 const 监听 = []
+let 模型流
 const 路由 = new Map()
 const 转进的 = []
 const 入站事件 = new EventEmitter()
@@ -199,7 +200,11 @@ const 假群agent = {
   ctx: { tools: { register: (t) => { 注册的工具.push(t); return () => { t.__卸了 = true } } } },
 }
 const ctx = {
-  on: (名字, cb) => { if (名字 === 'session/event') 监听.push(cb); return () => {} },
+  on: (名字, cb) => {
+    if (名字 === 'session/event') 监听.push(cb)
+    if (名字 === 'llm/stream') 模型流 = cb
+    return () => {}
+  },
   effect: (fn) => { const 摘 = fn(); return () => { try { 摘 && 摘() } catch {} } },
   webServer: { register: (o) => 路由.set(o.path, o.handler) },
   logger: { info: (t) => { try { (globalThis.__桥日志 ||= []).push(String(t)) } catch {} } },
@@ -1256,6 +1261,45 @@ const r7 = await 闸6.execute({ reply: false })
 const r8 = await 闸6.execute({ reply: false, reason: '在跟别人聊' })
 报('群里没点名 + 判不接 → 还是照常判（没被短路掉）', r8.ok === true && String(r8.说).includes('不接'), JSON.stringify(r8))
 
+{
+  const 来信 = { role: 'user', source: { kind: 'qq' }, content: [块('text', '在吗')] }
+  const 请求 = { sessionId: 会话.id, messages: [来信] }
+  const 结束 = { type: 'finish', reason: { kind: 'stop' } }
+  const 空答复 = () => [{ type: 'block-end', block: 块('reasoning', '准备回答') }, 结束]
+  let 重试次数 = 0
+  ctx.llm = {
+    resolveModelInfo: async () => ({}),
+    stream(request) {
+      重试次数++
+      return 模型流(request, () => [{ type: 'block-end', block: 块('text', '在的') }, 结束])
+    },
+  }
+  发了.length = 0
+  for (const 点名 of [false, true]) {
+    const turn = 点名 ? 651 : 650
+    监听[0](会话, { type: 'turn/start', data: { turn } })
+    监听[0](会话, { type: 'user/message', data: 来信 })
+    桥.测试.记唤醒(会话.id, '群', 点名)
+    await 闸6.execute({ reply: false })
+    const 结果 = await Array.fromAsync(模型流(请求, 空答复))
+    监听[0](会话, 助手消息(turn, 2, [结果[0].block], false))
+    监听[0](会话, 转完(turn))
+    await 下一跳()
+    报(点名 ? '被点名的空回复只恢复并发送一次' : '门槛判定不接的空回复不重试不外发',
+      重试次数 === Number(点名) && 发了.length === Number(点名))
+  }
+  delete ctx.llm
+  监听[0](会话, { type: 'turn/start', data: { turn: 652 } })
+  监听[0](会话, { type: 'user/message', data: 来信 })
+  监听[0](会话, 转完(652, 'aborted'))
+  监听[0](会话, { type: 'user/message', data: { source: { kind: 'plugin', plugin: 'compact' } } })
+  监听[0](会话, { type: 'user/message', data: { source: { kind: 'user' } } })
+  监听[0](会话, 助手消息(653, 1, [块('text', '留在本地')], false))
+  监听[0](会话, 转完(653))
+  await 下一跳()
+  报('空轮及压缩摘要不能把下一条本地回复带到群里', 发了.length === 1)
+}
+
 // ㊷ 0.9.10：NapCat 不回应时，设置页也不能永远「读取中…」
 //   做法：探活带超时（测试里压到 300ms）+ /state 兜底返回版本/配置/日志
 {
@@ -1531,6 +1575,7 @@ async function 重启拉取(水位值, 已转, id, time) {
 
 // ⭐ 1.2.0：私聊进来的话要不要标来源（默认关；开了才加）
 {
+  let 序 = 9600
   const 试私聊 = async (署名值) => {
     writeFileSync(join(家, 'qq-bridge-config.json'), JSON.stringify({ 合并窗口秒: 0,
       总开关: true, 试运行: false, NapCat: 'http://127.0.0.1:3000', 私聊署名: 署名值,
@@ -1541,8 +1586,7 @@ async function 重启拉取(水位值, 已转, id, time) {
     私聊消息文本 = '从手机发的话'
     私聊消息们 = null
     发送者昵称 = '阿明'
-    const 序 = Math.floor(Date.now() % 1000)
-    私聊消息id = 9600 + 序
+    私聊消息id = ++序
     私聊消息时间 = Math.floor(Date.now() / 1000) + 1000
     await 轮询回调()
     await new Promise((r) => setTimeout(r, 80))
@@ -1643,7 +1687,7 @@ async function 重启拉取(水位值, 已转, id, time) {
   writeFileSync(join(家, 'qq-bridge-config.json'), JSON.stringify({ 合并窗口秒: 0,
     总开关: true, 试运行: false, 群里听所有人: false, 补投窗口分: 60,
     点名后接听条: 2, 点名后接听秒: 60, NapCat: 'http://127.0.0.1:3000',
-    绑定: [{ 类型: '群', 号码: '654', 会话: 'session-G', 称呼: '群里的人' }],
+    绑定: [{ 类型: '群', 号码: '654', 会话: 'session-G', 称呼: '群里的人', 门槛: true }],
   }, null, 2), 'utf8')
   群消息们 = []
   await 轮询回调()                 // 先给这个群记个水位（从此刻开始算）
@@ -1665,6 +1709,16 @@ async function 重启拉取(水位值, 已转, id, time) {
   报('接听中：普通消息也转进来（1/2）',
     转进的.length === 前 + 2 && String(转进的.at(-1).content[0].text).includes('接着说第一句'), '转进 ' + (转进的.length - 前))
   报('接听中：每收一条就减一条', 桥.测试.接听('654')?.剩 === 1, JSON.stringify(桥.测试.接听('654')))
+
+  const 群门槛 = 注册的工具.findLast(x => x.name === 'qq_reply_gate' && !x.__卸了)
+  for (const i of [0, 1]) {
+    const turn = 670 + i
+    监听[0](假群agent.session, { type: 'turn/start', data: { turn } })
+    监听[0](假群agent.session, { type: 'user/message', data: 转进的[前 + i] })
+    const 判断 = await 群门槛.execute({ reply: false })
+    报('连续排队时各自判断点名（' + i + '）', 判断.说.includes(i === 0 ? '点了你的名' : '不接'), 判断.说)
+    监听[0](假群agent.session, 转完(turn))
+  }
 
   群消息们 = [群条(9703, 现在 + 12, 句('接着说第二句'))]
   await 轮询回调()
