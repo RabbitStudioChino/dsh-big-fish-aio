@@ -6,6 +6,24 @@ const LIMIT = 8 * 1024 * 1024
 const ledger = 'qq-voice-usage.jsonl'
 const credentials = ctx => ctx.get?.('credentials') || ctx.credentials
 
+// 只匹配本条来信的请求，忽略转述、否定和对语音功能本身的讨论。
+export function requestsVoice(text) {
+  const clauses = text.replace(/[“「『"‘][^”」』"’\n]*[”」』"’]/gu, '').split(/[，,。！？!?；;\n]/u)
+  return clauses.some(part => {
+    const line = part.replace(/\s+/gu, '').replace(/能不能|可不可以|行不行/g, '')
+    if (/(?:不要|别|不用|不想|无需|不需要|不能|禁止|取消|不许|不必|不再|没让|没有让).{0,10}(?:语音|给我听|声音|说话)/u.test(line)) return false
+    if (/语音(?:功能|识别|合成|转写|通话|输入|消息设置)/u.test(line)) return false
+    return /(?:用|换成|改成|来|发|回|录|整)(?:给我)?(?:一?[条个段次])?语音|语音(?:说|讲|念|读|答|回复|回答|回我|回一下|给我|发给我|来一条)|想听你(?:的声音|说话)|(?:读|念|说)给我听/u.test(line)
+  })
+}
+
+export function shouldSynthesize(config, requested, needsText, random = Math.random) {
+  if (!config.总开关 || config.试运行 || !config.语音合成) return false
+  if (config.指定语音必发 && requested) return true
+  const rate = config.语音合成频率
+  return !needsText && (rate === 100 || (rate > 0 && random() * 100 < rate))
+}
+
 export async function hasVoiceKey(ctx) {
   return Boolean((await credentials(ctx)?.resolve(KEY))?.value)
 }

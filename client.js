@@ -2060,7 +2060,12 @@ moduleLoader.load({
         h('div', { className: 'qq-voice-card', style: S.card },
           h('h2', null, 'QQ 语音'),
           行('语音识别（QQ → DSH）', 勾(配置.语音识别, v => 改('语音识别', v)), '将收到的语音交给 DeepSeek 识别。单条最长 120 秒、最大 8 MiB，需 QQ 后端支持 WAV 转码。'),
-          行('语音合成（DSH → QQ）', 勾(配置.语音合成, v => 改('语音合成', v)), '将回复正文合成为一条 QQ 语音。合成失败或群消息包含 @ 时发送文字，图片和文件照常发送。'),
+          行('语音合成（DSH → QQ）', 勾(配置.语音合成, v => 改('语音合成', v)), '将回复正文合成为 QQ 语音。合成失败时改发文字，图片和文件照常发送。'),
+          行('语音合成频率（%）', h('input', { type: 'number', min: 0, max: 100, step: 1, style: S.small, disabled: !配置.语音合成,
+            value: 配置.语音合成频率 ?? 100, onChange: e => 改('语音合成频率', e.target.value) }),
+            '每条可合成的回复独立抽选一次。填 30 表示有 30% 的概率使用语音，填 0 则关闭随机语音。'),
+          行('指定语音必发', 勾(配置.指定语音必发 !== false, v => 改('指定语音必发', v), '指定语音必发', !配置.语音合成),
+            '收到“用语音说”“发条语音”等明确请求时，本次回复 100% 触发合成，即使频率为 0% 也生效。群聊仍遵守原有回复规则。'),
           行('合成音色', h('select', { style: S.input, value: 配置.语音音色 || 'stella', onChange: e => 改('语音音色', e.target.value) },
             h('option', { value: 'stella' }, '海星 · 女声'), h('option', { value: 'tide' }, '暗潮 · 男声'))),
           行('DeepSeek API Key', h('div', { className: 'qq-voice-actions' },
@@ -7598,7 +7603,7 @@ moduleLoader.load({
   },
 })
 
-const META = {"name":"dsh-big-fish-aio","version":"1.2.5","upstreamCompatibility":[{"name":"通到 QQ","author":"Yuuyuko-uu","url":"https://github.com/Yuuyuko-uu/dsh-qq-link","version":"1.5.1","commit":"fba7e3ee8ffb3a8f819a7823eb05186cfb782ecb","modulePath":"modules/qq"},{"name":"鱼的记忆","author":"Yuuyuko-uu","url":"https://github.com/Yuuyuko-uu/dsh-fish-memory","version":"1.5.2","commit":"5124cc1fa5a3149e8a68cf1d858e24b5bf2a2eea","modulePath":"modules/memory"},{"name":"鱼的心情","author":"Yuuyuko-uu","url":"https://github.com/Yuuyuko-uu/dsh-feiyu-mood","version":"0.9.0","commit":"02fddcaae0763651ecd65af5f644fe61f19de4bd","modulePath":"modules/mood"},{"name":"主动搭话","author":"Yuuyuko-uu","url":"https://github.com/Yuuyuko-uu/dsh-speak-up","version":"0.3.0","commit":"e3bc6362208c693bb833ecf463ec6a20df4b6419","modulePath":"modules/speak"}]};
+const META = {"name":"dsh-big-fish-aio","version":"1.3.1","upstreamCompatibility":[{"name":"通到 QQ","author":"Yuuyuko-uu","url":"https://github.com/Yuuyuko-uu/dsh-qq-link","version":"1.5.1","commit":"fba7e3ee8ffb3a8f819a7823eb05186cfb782ecb","modulePath":"modules/qq"},{"name":"鱼的记忆","author":"Yuuyuko-uu","url":"https://github.com/Yuuyuko-uu/dsh-fish-memory","version":"1.5.2","commit":"5124cc1fa5a3149e8a68cf1d858e24b5bf2a2eea","modulePath":"modules/memory"},{"name":"鱼的心情","author":"Yuuyuko-uu","url":"https://github.com/Yuuyuko-uu/dsh-feiyu-mood","version":"0.9.0","commit":"02fddcaae0763651ecd65af5f644fe61f19de4bd","modulePath":"modules/mood"},{"name":"主动搭话","author":"Yuuyuko-uu","url":"https://github.com/Yuuyuko-uu/dsh-speak-up","version":"0.3.0","commit":"e3bc6362208c693bb833ecf463ec6a20df4b6419","modulePath":"modules/speak"}]};
 const FISH_LOG = { pending: null, focus: null, listeners: new Set() }
 function fishOpenUpdateLog(target) {
   if (!target?.ok) return

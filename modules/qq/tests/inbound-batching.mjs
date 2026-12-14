@@ -39,7 +39,10 @@ async function fixture(options = {}) {
     let tick, interval, follow = async () => {}, admit = async content => content, flush = async () => {}, stopped = false
     const agent = { session: { id: 'session-X' }, followup: m => { calls.push(m); return follow(m) },
       ctx: { tools: { register(tool) { tools.push(tool); return () => {} } } } }
-    const bridge = host.apply({ effect(fn) { effects.push(fn()) }, on: () => () => {}, webServer: { register() {} },
+    const bridge = host.apply({
+      workspaceRegistry: { list: () => [{ id: 'voice-test', path: home }] },
+      credentials: { resolve: async () => ({ value: 'synthetic' }) },
+      effect(fn) { effects.push(fn()) }, on: () => () => {}, webServer: { register() {} },
       interval(fn, ms) { tick = fn; interval = ms; return () => { stopped = true } }, agents: { get: () => agent },
       attachments: { admitPromptContent: content => admit(content) }, sessions: { flush: () => flush() },
       logger: { info: msg => logs.push(msg) }, get() {} })
@@ -422,6 +425,62 @@ async function sendReply(f, a, text, turn = 1) {
 const quote = id => ({ type: 'reply', data: { id } })
 const body = text => ({ type: 'text', data: { text } })
 const named = { age: 2, segments: [{ type: 'at', data: { qq: '10001' } }, body('question')] }
+
+const voiceOnly = { 工作区: 'voice-test', 试运行: false, 发图: false, 语音合成: true, 语音合成频率: 0, 拆段间隔毫秒: 0 }
+const wav = Buffer.from('RIFF....WAVE' + '0'.repeat(48))
+const record = { type: 'record', data: { file: 'base64://' + wav.toString('base64') } }
+function mockVoice(f) {
+  const texts = []
+  f.fetch(async (url, options) => {
+    if (url.endsWith('/tts')) {
+      texts.push(JSON.parse(options.body).text)
+      return new Response(wav)
+    }
+    if (url.endsWith('/asr')) return Response.json({ text: '请用语音说', duration_ms: 1000 })
+    return f.defaultFetch(url)
+  })
+  return texts
+}
+
+await check('explicit voice is scoped to the private QQ turn and applies once before splitting', async f => {
+  const texts = mockVoice(f), a = f.mount()
+  f.messages([f.message(1, { age: 2, segments: [body('请用语音说')] })])
+  await a.tick(); startReply(a); await sendReply(f, a, '第一段\n\n第二段')
+  f.messages([f.message(2, { age: 1 })])
+  await a.tick(); startReply(a, 2); await sendReply(f, a, '普通回复', 2)
+  assert.deepEqual(texts, ['第一段\n\n第二段'])
+  const sent = f.requests.filter(([url]) => url.endsWith('/send_private_msg')).map(([, options]) => JSON.parse(options.body).message)
+  assert.deepEqual(sent, [[record], [body('普通回复')]])
+}, { config: voiceOnly })
+
+for (const enabled of [true, false]) await check('ASR voice request with explicit override ' + enabled, async f => {
+  const texts = mockVoice(f), a = f.mount()
+  f.messages([f.message(1, { age: 2, segments: [record] })])
+  await a.tick(); startReply(a); await sendReply(f, a, '答复')
+  assert.deepEqual(texts, enabled ? ['答复'] : [])
+}, { config: { ...voiceOnly, 语音识别: true, 指定语音必发: enabled } })
+
+await check('a merged group request only forces voice for its own reply ID', async f => {
+  const texts = mockVoice(f), a = f.mount()
+  f.messages([f.message(10, { age: 2, segments: [body('发条语音吧')] }), f.message(11, { age: 2, user: 124 })])
+  await a.tick(); startReply(a)
+  assert.deepEqual(await sendReply(f, a, '[回复:10]语音回答\n[回复:11]文字回答'), [
+    [quote('10'), record], [quote('11'), body('文字回答')],
+  ])
+  assert.deepEqual(texts, ['语音回答'])
+}, groupReply(realtime, voiceOnly))
+
+await check('quoted voice rejected by OneBot falls back to the same quoted text', async f => {
+  f.fetch(async url => {
+    if (url.endsWith('/tts')) return new Response(wav)
+    if (url.endsWith('/send_group_msg')) return Response.json({ status: 'failed', retcode: 100 })
+    return f.defaultFetch(url)
+  })
+  const a = f.mount()
+  f.messages([f.message(1, { segments: [body('用语音说一下')] })])
+  await a.tick(); startReply(a)
+  assert.deepEqual(await sendReply(f, a, '回答'), [[quote('1'), record], [quote('1'), body('回答')]])
+}, groupReply(undefined, voiceOnly))
 
 for (const id of ['10', '11']) await check('sampled replies quote the selected message once without mentions ' + id, async f => {
   const a = f.mount(); f.messages([f.message(10, { age: 2 }), f.message(11, { age: 1 })]); await a.tick()

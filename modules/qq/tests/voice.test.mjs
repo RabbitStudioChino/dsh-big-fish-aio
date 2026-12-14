@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { voiceRequest, hasVoiceKey, saveVoiceKey, readVoiceUsage } from '../lib/voice.mjs'
+import { requestsVoice, shouldSynthesize, voiceRequest, hasVoiceKey, saveVoiceKey, readVoiceUsage } from '../lib/voice.mjs'
 
 test('独立密钥、DSH 引用、登录账户依次生效，语音账单不含正文或密钥', async t => {
   const home = mkdtempSync(join(tmpdir(), 'fish-voice-'))
@@ -51,4 +51,26 @@ test('独立密钥、DSH 引用、登录账户依次生效，语音账单不含�
   globalThis.fetch.mock.mockImplementation(() => new Response('secret', { status: 429 }))
   await assert.rejects(voiceRequest({ ...common, text: '限流' }), /^Error: DeepSeek HTTP 429$/)
   assert.equal(readVoiceUsage(home, 'a').length, 3)
+})
+
+test('识别常见语音请求，排除否定、引用以及功能讨论', () => {
+  for (const text of ['请用语音说一下', '可以语音回复我吗', '给我发一条语音吧', '能不能用 语音 回答', '换成语音', '念给我听']) {
+    assert.equal(requestsVoice(text), true, text)
+  }
+  for (const text of ['不要用语音说', '别发语音', '我不想听你的声音', '不要念给我听', '不用语音回复', '他说“用语音说”是什么意思', '语音合成怎么设置', '我在用语音输入', '你好']) {
+    assert.equal(requestsVoice(text), false, text)
+  }
+})
+
+test('按回答抽样，明确请求仅跳过概率，不绕过开关与试运行', () => {
+  const config = { 总开关: true, 语音合成: true, 语音合成频率: 30, 指定语音必发: true }
+  assert.equal(shouldSynthesize(config, false, false, () => 0.299), true)
+  assert.equal(shouldSynthesize(config, false, false, () => 0.30), false)
+  assert.equal(shouldSynthesize(config, false, true, () => 0), false)
+  config.语音合成频率 = 0
+  assert.equal(shouldSynthesize(config, false, false, () => 0), false)
+  assert.equal(shouldSynthesize(config, true, true, assert.fail), true)
+  for (const patch of [{ 总开关: false }, { 语音合成: false }, { 试运行: true }, { 指定语音必发: false }]) {
+    assert.equal(shouldSynthesize({ ...config, ...patch }, true, false), false)
+  }
 })

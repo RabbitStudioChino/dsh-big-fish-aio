@@ -34,7 +34,7 @@ import { createRiceThresholds } from '../../../lib/rice-thresholds.mjs'
 import { riceApi } from '../../../lib/rice-api.mjs'
 import { managementRejection } from '../../../lib/management-auth.mjs'
 import { describeFeatures, QQ_FEATURES, STICKER_FEATURES, readRiceFeatures } from '../../../lib/skill-features.mjs'
-import { voiceRequest, saveVoiceKey, hasVoiceKey, readVoiceUsage } from './voice.mjs'
+import { requestsVoice, shouldSynthesize, voiceRequest, saveVoiceKey, hasVoiceKey, readVoiceUsage } from './voice.mjs'
 import { readEmbeddingUsage, ragUsage, emptyRagUsage } from '../../memory/lib/embedding-usage.mjs'
 
 export const name = 'qq-bridge'
@@ -94,6 +94,8 @@ const 默认配置 = {
   自动触发也发: true,
   语音识别: false,
   语音合成: false,
+  语音合成频率: 100,
+  指定语音必发: true,
   语音音色: 'stella',
   补投窗口分: 10, // 会话关着期间攒下的消息，超过这么多分钟就不再补投
   // ⭐ 1.5.0：收「通知类事件」（戳一戳这种）。默认关。
@@ -337,6 +339,8 @@ export function 归一化(原始) {
     自动触发也发: 布(混.自动触发也发, 默认配置.自动触发也发),
     语音识别: 布(混.语音识别, 默认配置.语音识别),
     语音合成: 布(混.语音合成, 默认配置.语音合成),
+    语音合成频率: 数(混.语音合成频率, 默认配置.语音合成频率, 0, 100),
+    指定语音必发: 布(混.指定语音必发, 默认配置.指定语音必发),
     语音音色: 混.语音音色 === 'tide' ? 'tide' : 'stella',
     补投窗口分: 数(混.补投窗口分, 默认配置.补投窗口分, 1, 240),
     长回复拆段: 布(混.长回复拆段, 默认配置.长回复拆段),
@@ -569,6 +573,7 @@ export function readSkillFeatures(sid) {
   const active = c.总开关 && !c.试运行 && Boolean(binding) && binding.开 !== false
   const reason = !c.总开关 ? 'QQ 总开关已关闭' : c.试运行 ? 'QQ 试运行已开启' : !binding ? '当前会话未绑定 QQ' : '当前会话已关闭'
   const values = { ...c,
+    语音开启: c.语音识别 || c.语音合成,
     当前会话绑定: Boolean(binding), 当前会话开启: Boolean(binding && binding.开 !== false),
     当前会话只听点名: binding?.类型 === '群' ? binding.只听点名 ?? !c.群里听所有人 : false,
     当前会话门槛: binding?.类型 === '群' && effectiveGroupRules(binding, c).门槛, 当前会话沙箱: binding?.沙箱环境 === true,
@@ -1082,7 +1087,7 @@ export function apply(ctx) {
   const 上次时间 = new Map() // 水位必须先初始化，再恢复磁盘状态
   const 群采样时间 = new Map()
   const 群待完成 = new Set()
-  const 群引用候选 = new Map() // DSH 消息 ID -> 本批真实 QQ 消息 ID 与绑定来源
+  const 回复候选 = new Map() // DSH 消息 ID -> 本批语音请求与群引用信息
   const 本轮引用 = new Map()
   // shortcut: 仅保留本次运行最近300条已读ID，需跨重载引用时再持久化。
   const 群可引用记录 = new Map()
@@ -1328,7 +1333,7 @@ export function apply(ctx) {
     const 用按句 = 要拆 && 配置.按句拆 === true
     const 群目标 = 引用 && 候选[0].类型 === '群' && 引用.群号 === 候选[0].号码 && 引用.端点 === endpointKey(配置)
     // 同轮多答先按目标分开，再按原来的长回复设置拆段。每个回答只引用一次。
-    const 段们 = [], 引用位置 = new Map()
+    const 段们 = [], 引用位置 = new Map(), 回答 = new Map()
     const 各答 = 群目标 ? 文字.split(/^[ \t]*\[回复[:：][ \t]*(-?\d+)[ \t]*\]/m) : [文字]
     for (let i = 0; i < 各答.length; i += 2) {
       const 文 = 各答[i].trim()
@@ -1341,7 +1346,9 @@ export function apply(ctx) {
         }
         引用位置.set(段们.length, 目标)
       }
-      段们.push(...(用按句 ? 按句拆(文) : 要拆 ? 按段拆(文) : [文]))
+      const 分段 = 用按句 ? 按句拆(文) : 要拆 ? 按段拆(文) : [文]
+      回答.set(段们.length, { 文, 段数: 分段.length })
+      段们.push(...分段)
     }
     const 发段延迟 = Math.max(0, Math.min(Number(配置.拆段间隔毫秒) || 0, 5000))
     const 最大 = Math.max(1, Math.min(Number(配置.图上限MB) || 5, 30)) * 1024 * 1024
@@ -1454,40 +1461,9 @@ export function apply(ctx) {
     for (const 行 of 行们) {
       const 要私聊 = 行.类型 !== '群' && 配置.转私聊
       const 要群 = 行.类型 === '群' && 配置.转群
-      // 只合成已通过出站检查的正文。群引用和 @ 需要保留 OneBot 消息段。
-      if ((要私聊 || 要群) && 配置.总开关 && !配置.试运行 && 配置.语音合成 && 段们.length &&
-          !(要群 && (引用位置.size || 文字.includes('@'))) && !发送检查()) {
-        let record
-        try { record = await 调用语音(配置, 行, { text: 文字.trim(), voice: 配置.语音音色 }) }
-        catch { 记账('QQ 语音合成失败，改发文字，请检查 DeepSeek 凭据、文本长度与网络') }
-        if (群目标 && await 需要引用(配置, 引用)) 引用位置.set(0, 引用.id)
-        if (JSON.stringify(读配置()) !== 发送前配置 || 发送检查()) return 出
-        if (record && !引用位置.size) {
-          const body = { [要群 ? 'group_id' : 'user_id']: Number(行.号码), message: [record] }
-          const sent = await 发送(配置.NapCat, 要群 ? 'send_group_msg' : 'send_private_msg', body, 配置)
-          if (sent.数据?.status === 'failed') 记账('QQ 后端拒收语音，改发文字')
-          else {
-            出.push(sent)
-            段们.length = 0
-          }
-        }
-      }
-      if (要私聊) {
-        for (let i = 0; i < 段们.length; i++) {
-          const 体 = 私人消息体(段们[i])
-          体.user_id = Number(行.号码)
-          出.push(await 发送(配置.NapCat, 'send_private_msg', 体, 配置))
-          if (i < 段们.length - 1) await new Promise((r) => setTimeout(r, 发段延迟))
-        }
-        for (const x of 图数据) {
-          出.push({ ...(await 发送(配置.NapCat, 'send_private_msg', { user_id: Number(行.号码), message: [一段图(x)] }, 配置)), media: 'image', source: x.source })
-          await new Promise((r) => setTimeout(r, 发段延迟))
-        }
-      }
-      if (要群) {
-        // ⭐ 1.1.7：群里发的时候把「@…」拆成真的 at 段（见 拆成消息段）。
+      if (要私聊 || 要群) {
         let 成员表 = null
-        if (!引用位置.size && 段们.some((x) => String(x).includes('@'))) {
+        if (要群 && !引用位置.size && 段们.some((x) => String(x).includes('@'))) {
           try {
             成员表 = await 拿群成员表(配置, 行.号码)
           } catch (error) {
@@ -1502,15 +1478,48 @@ export function apply(ctx) {
           return 成员表.get(净) || ''
         }
         const 允许全体 = 配置.能艾特全体 === true
+        const 动作 = 要群 ? 'send_group_msg' : 'send_private_msg'
+        const 接收方 = { [要群 ? 'group_id' : 'user_id']: Number(行.号码) }
         for (let i = 0; i < 段们.length; i++) {
-          const message = 引用位置.size
-            ? [{ type: 'text', data: { text: 段们[i] } }]
-            : 拆成消息段(段们[i], { 允许全体, 按名字: 认名字 })
-          if (引用位置.has(i)) message.unshift({ type: 'reply', data: { id: 引用位置.get(i) } })
-          const 体 = { group_id: Number(行.号码), message }
-          出.push(await 发送(配置.NapCat, 'send_group_msg', 体, 配置))
+          // 一条回答只抽选一次，拆段仅用于文字发送或合成失败后的回退。
+          const 答 = 回答.get(i)
+          const 请求 = 要群 ? 群目标 && 引用.语音请求?.has(引用位置.get(i) || 引用.id)
+            : 引用?.私聊号 === 行.号码 && 引用.端点 === endpointKey(配置) && 引用.语音请求.size > 0
+          let sent
+          if (答 && shouldSynthesize(配置, 请求, 要群 && (引用位置.size || 答.文.includes('@'))) && !发送检查()) {
+            let record
+            try { record = await 调用语音(配置, 行, { text: 答.文, voice: 配置.语音音色 }) }
+            catch { 记账('QQ 语音合成失败，改发文字，请检查 DeepSeek 凭据、文本长度与网络') }
+            if (群目标 && !引用位置.size && await 需要引用(配置, 引用)) 引用位置.set(0, 引用.id)
+            if (JSON.stringify(读配置()) !== 发送前配置 || 发送检查()) return 出
+            if (record && (!引用位置.has(i) || (请求 && 配置.指定语音必发))) {
+              const message = [record]
+              if (引用位置.has(i)) message.unshift({ type: 'reply', data: { id: 引用位置.get(i) } })
+              sent = await 发送(配置.NapCat, 动作, { ...接收方, message }, 配置)
+              if (sent.数据?.status === 'failed') {
+                记账('QQ 后端拒收语音，改发文字')
+                sent = null
+              } else i += 答.段数 - 1
+            }
+          }
+          if (!sent) {
+            const message = 要群 && !引用位置.size
+              ? 拆成消息段(段们[i], { 允许全体, 按名字: 认名字 })
+              : 私人消息体(段们[i]).message
+            if (引用位置.has(i)) message.unshift({ type: 'reply', data: { id: 引用位置.get(i) } })
+            sent = await 发送(配置.NapCat, 动作, { ...接收方, message }, 配置)
+          }
+          出.push(sent)
           if (i < 段们.length - 1) await new Promise((r) => setTimeout(r, 发段延迟))
         }
+      }
+      if (要私聊) {
+        for (const x of 图数据) {
+          出.push({ ...(await 发送(配置.NapCat, 'send_private_msg', { user_id: Number(行.号码), message: [一段图(x)] }, 配置)), media: 'image', source: x.source })
+          await new Promise((r) => setTimeout(r, 发段延迟))
+        }
+      }
+      if (要群) {
         for (const [i, x] of 图数据.entries()) {
           const message = [一段图(x)]
           if (!段们.length && !i && 引用位置.has(0)) message.unshift({ type: 'reply', data: { id: 引用位置.get(0) } })
@@ -1699,9 +1708,9 @@ export function apply(ctx) {
       //   话头只有一个，就是先开口的那个；搭车的注入没有资格改它。
       if (类 === 'qq') {
         本轮有QQ.set(键, true)
-        const id = event.data?.id || event.data?.message?.id
-        const 引用 = 群引用候选.get(id)
-        if (引用) { 本轮引用.set(键, 引用); 群引用候选.delete(id) }
+        const id = event.data?.id || event.data?.message?.id || 源.messageId
+        const 引用 = 回复候选.get(id)
+        if (引用) { 本轮引用.set(键, 引用); 回复候选.delete(id) }
       }
       if (!轮来源.has(键) && !是搭车注入(类)) 轮来源.set(键, { kind: 类 || 'user', manual: 源?.manual === true })
       return
@@ -2660,12 +2669,14 @@ export function apply(ctx) {
     }
 
     // 通过合并窗口、回复概率、会话和来源检查后再识别，避免每次轮询重复付费。
-    for (const { mark, data } of 文件接收?.voices || []) {
+    const 语音请求 = new Set(引用条目.filter(x => x.请求语音).map(x => String(x.消息id)))
+    for (const { mark, data, 消息id: 原id } of 文件接收?.voices || []) {
       if (收消息信号.aborted || JSON.stringify(读配置()) !== JSON.stringify(配置)) return { ok: false, 说: '语音接收配置已变化' }
       let result = '[语音]'
       if (配置.语音识别 && !配置.试运行) {
         try {
           const text = await 调用语音(配置, 这条, { data, call: 文件接收.call, signal: 收消息信号 })
+          if (requestsVoice(text)) 语音请求.add(String(原id))
           result = text ? '（语音）' + text : '[语音（未识别到文字）]'
         } catch {
           记账('QQ 语音识别失败，请检查后端 WAV 转码、音频长度和 DeepSeek 凭据')
@@ -2790,14 +2801,16 @@ export function apply(ctx) {
         const ids = [...new Set([...(同群 ? 旧.ids : []), ...本批])].slice(-300)
         const 点名条目 = 引用条目.filter(x => x.点名)
         const 目标 = String(点名条目.at(-1)?.消息id ?? 消息id)
-        const 连续 = 同群 && (群引用候选.has(旧.轮id) || 本轮引用.get(键) === 旧 || 本批.includes(旧.后续))
+        const 连续 = 同群 && (回复候选.has(旧.轮id) || 本轮引用.get(键) === 旧 || 本批.includes(旧.后续))
         if (连续) 旧.必引 = true
         const 引用 = { id: ids.includes(目标) ? 目标 : String(消息id), 最新: String(消息id), ids, 群号: 这条.号码, 端点,
-          必引: 这条.读取间隔分 > 0 || 点名条目.length > 1 || 连续, 轮id: id, 唤醒 }
+          必引: 这条.读取间隔分 > 0 || 点名条目.length > 1 || 连续, 轮id: id, 唤醒, 语音请求 }
         群可引用记录.set(键, 引用)
-        群引用候选.set(id, 引用)
-        if (群引用候选.size > 300) 群引用候选.delete(群引用候选.keys().next().value)
+        回复候选.set(id, 引用)
+      } else if (这条.类型 === '私聊' && 语音请求.size) {
+        回复候选.set(id, { 私聊号: 这条.号码, 端点: endpointKey(配置), 唤醒, 语音请求 })
       }
+      if (回复候选.size > 300) 回复候选.delete(回复候选.keys().next().value)
       if (这条.类型 === '群' && 这条.读取间隔分 > 0) 群待完成.add(会话键(这间))
       await agent.followup({ id, role: 'user', content, source })
       已受理?.() // 先记宿主受理，不让后面的 flush 或卸载延迟去重落盘
@@ -2811,7 +2824,7 @@ export function apply(ctx) {
       记账(`收到 QQ 里的${收下.length ? '图片' : '话'}${图话} → 转进 DSH：「${(原话 || '（没配字）').slice(0, 50)}${原话.length > 50 ? '…' : ''}」`)
       return { ok: true, 说: '转进去了，它会照常开一轮' }
     } catch (error) {
-      群引用候选.delete(id)
+      回复候选.delete(id)
       群待完成.delete(会话键(这间))
       return { ok: false, 说: `followup 失败：${String((error && error.message) || error)}` }
     }
@@ -4125,7 +4138,7 @@ export function apply(ctx) {
     const 收图上限 = () => Math.max(1, Math.min(Number(配置.收图最多) || 4, 10))
     const 条转片段 = async (条, 行) => {
       const 段们 = Array.isArray(条.message) ? 条.message : []
-      const 图们 = [], 文件们 = [], 语音们 = []
+      const 图们 = [], 文件们 = [], 语音们 = [], 原文本 = []
       const 文们 = []
       let 点名 = false          // ⭐ 0.9.9：这条是不是点了我的名（@ 我 / 引用我的消息）
       const 我 = await 拿自己QQ(拉任意)
@@ -4146,7 +4159,12 @@ export function apply(ctx) {
           文们.push('[引用了一条消息]')
           continue
         }
-        if (型 === 'text') { 文们.push(String(段.data.text || '')); continue }
+        if (型 === 'text') {
+          const text = String(段.data.text || '')
+          原文本.push(text)
+          文们.push(text)
+          continue
+        }
         if (型 === 'file') {
           if (配置.收文件 && 已转消息.has(文件去重键(段, 行, 配置))) continue
           文们.push('[文件：' + qqFileName(段.data) + (配置.收文件 ? '' : '；文件接收已关闭') + ']')
@@ -4183,7 +4201,7 @@ export function apply(ctx) {
         if (型 === 'record') {
           if (配置.语音识别 && !配置.试运行) {
             const mark = randomUUID()
-            语音们.push({ mark, data: 段.data })
+            语音们.push({ mark, data: 段.data, 消息id: 条.message_id })
             文们.push(mark)
           } else 文们.push('[语音]')
           continue
@@ -4194,7 +4212,7 @@ export function apply(ctx) {
       // ⭐ 1.4.4：多传一份「点名关键词」—— 正文里叫名字也算点名（留空就完全跳过）
       点名 = 点名 || 识别点名(段们, 我, 己方消息,
         String(配置.点名关键词 || '').split(/[\s,，、;；]+/))
-      return { 文字: 文们.join(String.fromCharCode(10)).trim(), 图们, 文件们, 语音们, 点名 }
+      return { 文字: 文们.join(String.fromCharCode(10)).trim(), 图们, 文件们, 语音们, 点名, 请求语音: requestsVoice(原文本.join('')) }
     }
 
     // ⭐ 0.6.0：一行一行地拉 —— 一个聊天 → 一间会话，各自记各自的「看到哪儿了」
@@ -4376,7 +4394,7 @@ export function apply(ctx) {
           记账('这条 QQ 消息已经是 ' + Math.round((Date.now() / 1000 - 条.time) / 60) + ' 分钟前的了，不再补投（怕一打开会话就冒出一条旧回复）—— 想看内容可以回 QQ 里翻聊天记录')
           continue
         }
-        const { 文字, 图们, 文件们, 语音们, 点名 } = await 条转片段(条, 行)
+        const { 文字, 图们, 文件们, 语音们, 点名, 请求语音 } = await 条转片段(条, 行)
         if (信号.aborted) return
         // 纯表情（没图没字）就别转了，记掉别再反复拉
         if (!文字 && !图们.length) { 已转消息.add(条.message_id); 上次 = Math.max(上次, 条.time || 0); continue }
@@ -4433,7 +4451,7 @@ export function apply(ctx) {
             这行文字 = 头 + '：' + String(文字 || '')
           }
         }
-        攒.条目.push({ 文字: 这行文字, 发送者, 点名, 消息id: 条.message_id })
+        攒.条目.push({ 文字: 这行文字, 发送者, 点名, 请求语音, 消息id: 条.message_id })
         攒.语音们.push(...语音们)
         if (图们.length) 攒.图们.push(...图们)
         if (文件们.length) 攒.文件们.push(...文件们.filter(段 => !攒.文件们.some(x => 文件去重键(x, 行, 配置) === 文件去重键(段, 行, 配置))).slice(0, Math.max(0, 11 - 攒.文件们.length)))
