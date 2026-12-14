@@ -4867,8 +4867,8 @@ export function apply(ctx) {
      *
      * 宿主鉴权缺失或报错时返回 503，避免未验证的请求读取或修改记忆。
      */
-    const 只认本人 = (handler) => async (req, res) => {
-      const 拒 = await managementRejection(ctx, req)
+    const 只认本人 = (handler) => async (req, res, peer) => {
+      const 拒 = managementRejection(peer)
       if (拒) {
         diag('管理接口拒绝请求（' + 拒 + '）')
         try {
@@ -4886,7 +4886,8 @@ export function apply(ctx) {
         ctx.webServer.register({
           kind: 'exact',
           path: path,
-          handler: async (req, res) => {
+          auth: 'required',
+          handler: async (req, res, peer) => {
             try {
               await 只认本人(async (request, response) => {
                 const origin = request.headers?.origin
@@ -4902,7 +4903,7 @@ export function apply(ctx) {
                   request[Symbol.asyncIterator] = async function* () { yield body }
                 }
                 return handler(request, response)
-              })(req, res)
+              })(req, res, peer)
             } catch (error) {
               try {
                 res.writeHead(500, { 'content-type': 'application/json' })

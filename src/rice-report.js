@@ -21,13 +21,14 @@ function riceWindow(mode, today, from, to) {
   return { from: riceDateKey(start), to: riceDateKey(end) }
 }
 function riceSummary(days, window) {
-  const total = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, ragTokens: 0, total: 0, cost: 0 }, sessions = new Map()
+  const total = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, ragTokens: 0, asrSeconds: 0, asrCost: 0, ttsChars: 0, ttsCost: 0, total: 0, cost: 0 }, sessions = new Map()
   if (window.error) return { ...total, sessions: [] }
   for (const day of days) {
     if (day.date < window.from || day.date > window.to) continue
     for (const key of Object.keys(total)) total[key] += Number(day[key]) || 0
     for (const session of day.sessions || []) {
-      const old = sessions.get(session.id) || { id: session.id, title: session.title, total: 0 }
+      const old = sessions.get(session.id) || { id: session.id, title: session.title, total: 0, cost: 0 }
+      old.cost += Number(session.cost) || 0
       old.total += Number(session.total) || 0; sessions.set(session.id, old)
     }
   }

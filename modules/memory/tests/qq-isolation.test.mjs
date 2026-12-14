@@ -1,3 +1,4 @@
+import { withPeer } from '../../../tests/host-peer.mjs'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { mkdtempSync, rmSync, mkdirSync, writeFileSync, readFileSync, readdirSync } from 'node:fs'
@@ -19,7 +20,7 @@ mkdirSync(join(home,'fish-memory'), { recursive:true })
 const sessions = Object.fromEntries(cfg.绑定.map(b => [b.会话, { id:b.会话, header:{ id:b.会话 }, snapshotEvents:() => [{ type:'user/message', data:{ id:registry.sessions[b.会话].messageId, content:[{ type:'text',text:'测试独立记忆' }] } }] }]))
 const routes = new Map(), contexts = {}
 const agents = Object.values(sessions).map(session => ({ session, ctx:{ on:()=>()=>{}, systemPrompt:{ section:()=>()=>{}, context:opt=>{ contexts[session.id]=opt.text; return ()=>{} } } } }))
-const ctx = { agents:{ list:()=>agents,get:id=>agents.find(a=>a.session.id===id) }, sessions:{ list:()=>[] },get:name=>name==='connection'?{requestRejection:()=>undefined}:null,on:()=>()=>{},effect:fn=>fn(),interval:()=>()=>{},webServer:{ register:({path,handler})=>{ routes.set(path,handler);return ()=>{} } } }
+const ctx = { agents:{ list:()=>agents,get:id=>agents.find(a=>a.session.id===id) }, sessions:{ list:()=>[] },get:()=>null,on:()=>()=>{},effect:fn=>fn(),interval:()=>()=>{},webServer:{ register:({path,handler})=>{ routes.set(path,withPeer(handler));return ()=>{} } } }
 p.apply(ctx)
 const tool = p.makeRememberTool(ctx)
 const remember = (sid,text,extra={}) => tool.execute({ text,importance:1,...extra },{ agent:{ session:sessions[sid] } })

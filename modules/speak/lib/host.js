@@ -1123,14 +1123,14 @@ export function apply(ctx) {
    *   `<img src="http://127.0.0.1:<端口>/dsh-speak-up/roll">` 就能让插件真的掷一次骰
    *   （勾了会话、关了试运行就是真开一轮，花余额）；/save、/new-session 同理。
    *   两层：
-   *     ① 必须通过宿主 `connection.requestRejection`；鉴权缺失或报错时返回 503；
+   *     ① 必须有宿主鉴权后传入的有效 Peer；鉴权缺失或报错时返回 503；
    *     ② 同时检查来源：跨站一律不认，只放行本机页面和没有来源的本地调用。
    *
    *   放行 `dsh-app:` —— 桌面端把界面放在 dsh-app://app 下，它自己的来源长这样。
    */
   const 本机来源 = /^(?:dsh-app:|https?:\/\/(?:127\.0\.0\.1|localhost|\[::1\])(?::\d+)?\/?$)/i
-  const 拦住 = async (req, res) => {
-    const 拒 = await managementRejection(ctx, req)
+  const 拦住 = (req, res, peer) => {
+    const 拒 = managementRejection(peer)
     if (拒) {
       res.writeHead(拒, { 'content-type': 'text/plain; charset=utf-8', 'cache-control': 'no-store' })
       res.end(拒 === 503 ? 'authentication_unavailable' : 拒 === 401 ? 'unauthorized' : 'forbidden')
@@ -1152,9 +1152,10 @@ export function apply(ctx) {
       ctx.webServer.register({
         kind: 'exact',
         path: 路径,
-        handler: async (req, res) => {
+        auth: 'required',
+        handler: async (req, res, peer) => {
           try {
-            if (await 拦住(req, res)) return
+            if (拦住(req, res, peer)) return
             if (选项 && 选项.只收POST && req.method !== 'POST') {
               res.writeHead(405, { 'content-type': 'application/json; charset=utf-8', allow: 'POST' })
               res.end(JSON.stringify({ ok: false, 说: '仅支持 POST 请求' }))

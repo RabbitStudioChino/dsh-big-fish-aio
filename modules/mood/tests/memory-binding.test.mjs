@@ -1,3 +1,4 @@
+import { withPeer } from '../../../tests/host-peer.mjs'
 import test, { after } from 'node:test'
 import assert from 'node:assert/strict'
 import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'node:fs'
@@ -46,12 +47,12 @@ function fixture(config) {
     } }
   })
   const ctx = {
-    get: name => name === 'connection' ? { requestRejection: () => undefined } : undefined,
+    get: () => undefined,
     agents: { list: () => agents, roots: () => agents },
     effect(fn) { const off = fn(); if (typeof off === 'function') effects.push(off) },
     interval(fn) { intervals.push(fn); return () => {} },
     on(name, fn) { hostEvents.set(name, fn); return () => hostEvents.delete(name) },
-    webServer: { register(route) { routes.set(route.path, route.handler); return () => {} } },
+    webServer: { register(route) { routes.set(route.path, withPeer(route.handler)); return () => {} } },
     llm: { async *stream(input) {
       let release
       const pending = new Promise(resolve => { release = resolve })

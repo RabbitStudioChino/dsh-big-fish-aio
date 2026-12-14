@@ -1,3 +1,4 @@
+import { withPeer } from '../../../tests/host-peer.mjs'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { mkdtempSync, mkdirSync, writeFileSync, readFileSync } from 'node:fs'
@@ -33,9 +34,9 @@ function host(mod = plugin, liveAgents = []) {
   const agent = { options: { provider: 'fixture', model: 'fixture' } }
   const ctx = {
     agents: { list: () => liveAgents, get: () => agent }, sessions: { list: () => [] },
-    get: name => name === 'connection' ? { requestRejection: () => undefined } : null, on: () => () => {}, interval: () => () => {},
+    get: () => undefined, on: () => () => {}, interval: () => () => {},
     effect: fn => fn(),
-    webServer: { register: ({ path, handler }) => { routes.set(path, handler); return () => {} } },
+    webServer: { register: ({ path, handler }) => { routes.set(path, withPeer(handler)); return () => {} } },
     llm: { async *stream() {
       const call = calls.shift()
       assert.ok(call, 'all model calls must be explicitly stubbed')

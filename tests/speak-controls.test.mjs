@@ -1,3 +1,4 @@
+import { withPeer } from './host-peer.mjs'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { mkdtempSync, writeFileSync, rmSync } from 'node:fs'
@@ -17,13 +18,12 @@ const write = (file, value) => writeFileSync(join(home, file), JSON.stringify(va
 write('qq-bridge-config.json', { 工作区: 'fish' })
 write('speak-up-config.json', { 总开关: true, 试运行: false, 目标会话: ['session-A'], 安静起: 0, 安静止: 0, 峰时命中线: 100, 谷时命中线: 100, 搭话冷却分钟: 0 })
 const ctx = {
-  connection: { requestRejection: () => undefined },
   workspaceRegistry: { list: () => [member, other], get: id => id === 'fish' ? member : other, archivedSessionIds: [] },
   agents: { list: () => agents, get: id => agents.find(a => a.id === id) },
   sessions: { list: () => agents.map(a => a.session), get: id => agents.find(a => a.id === id)?.session },
   sessionController: { inspect: (...args) => inspect(...args), create: async options => { assert.equal(options.cwd, home); return { sessionId: 'session-new' } } },
   sessionTitle: { get: s => ({ title: s.id }) },
-  webServer: { register: r => { routes.set(r.path, r.handler); return () => {} } },
+  webServer: { register: r => { routes.set(r.path, withPeer(r.handler)); return () => {} } },
   interval: cb => { timers.push(cb); return () => {} }, on: () => () => {},
   effect: fn => { const off = fn(); if (typeof off === 'function') cleanups.push(off) },
   logger: { info() {}, warn() {} }, get(name) { return this[name] },

@@ -1,3 +1,4 @@
+import { withPeer } from './host-peer.mjs'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { mkdtempSync, writeFileSync, rmSync, readFileSync, existsSync } from 'node:fs'
@@ -25,8 +26,8 @@ test('QQ 图片边界：拒绝手动发送，保留会话生成图、试运行�
     const host = await import('../modules/qq/lib/host.js?actions-test')
     const bridge = host.apply({ effect(fn) { const f = fn(); if (f) off.push(f) }, on: () => () => {}, interval: () => () => {},
       agents: { list: () => [], get: () => ({ session: { id: 'session-test' }, followup: async message => reminders.push(message) }) }, sessions: { list: () => [] }, logger: { info() {} },
-      get: name => name === 'connection' && auth ? { requestRejection: () => denied } : undefined,
-      webServer: { register(r) { routes.set(r.path, r.handler); return () => {} } } })
+      get: () => undefined,
+      webServer: { register(r) { routes.set(r.path, withPeer(r.handler, () => auth ? denied : 503)); return () => {} } } })
     const call = async (path, body, extra = {}) => {
       const req = Readable.from([JSON.stringify(body)])
       Object.assign(req, { method: 'POST', url: '/dsh-qq-bridge/' + path, headers: { host: 'localhost', ...extra.headers } }, extra)

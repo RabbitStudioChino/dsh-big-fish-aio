@@ -1,3 +1,4 @@
+import { withPeer } from './host-peer.mjs'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync, readdirSync, rmSync } from 'node:fs'
@@ -13,7 +14,7 @@ function fixture() {
  const home=mkdtempSync(join(tmpdir(),'fish-workspace-')),a=join(home,'我的伙伴'),b=join(home,'Another Project')
  mkdirSync(a);mkdirSync(b);mkdirSync(join(home,'storages'))
  const rows=[{id:'a',title:'伙伴',path:a},{id:'b',title:'伙伴',path:b}];let selected={工作区:'a'}
- const ctx={workspaceRegistry:{list:()=>rows},get:()=>({requestRejection:()=>undefined})}
+ const ctx={workspaceRegistry:{list:()=>rows},get:()=>undefined}
  const workspace=createWorkspaceBinding({home,ctx,config:()=>selected})
  return {home,a,b,rows,ctx,workspace,select:id=>{selected={工作区:id}},close:()=>rmSync(home,{recursive:true,force:true})}
 }
@@ -67,7 +68,7 @@ test('表情包新原图使用所选工作区，切换后已有素材继续读�
 test('宿主返回 DSH 全部工作区并持久保存选择，拒绝未登记目录及失效绑定',async()=>{
  const f=fixture(),prior=process.env.DSH_HOME,oldFetch=globalThis.fetch,effects=[],routes=new Map();try {
   process.env.DSH_HOME=f.home;globalThis.fetch=async()=>Response.json({status:'ok',data:{user_id:998877}})
-  const ctx={...f.ctx,agents:{list:()=>[],get:()=>null},sessions:{list:()=>[]},effect(fn){const off=fn();if(off)effects.push(off)},on:()=>()=>{},interval:()=>()=>{},webServer:{register({path,handler}){routes.set(path,handler);return()=>{}}},logger:{info(){}}}
+  const ctx={...f.ctx,agents:{list:()=>[],get:()=>null},sessions:{list:()=>[]},effect(fn){const off=fn();if(off)effects.push(off)},on:()=>()=>{},interval:()=>()=>{},webServer:{register({path,handler}){routes.set(path,withPeer(handler));return()=>{}}},logger:{info(){}}}
   const host=await import('../modules/qq/lib/host.js?workspace-test'),bridge=host.apply(ctx)
   assert.equal((await bridge.概况()).工作区列表.length,2)
   const save=async value=>{let result;const req=Readable.from([JSON.stringify({工作区:value})]);Object.assign(req,{method:'POST',url:'/dsh-qq-bridge/save',headers:{}});await routes.get(req.url)(req,{setHeader(){},end(text){result=JSON.parse(text)}});return result}

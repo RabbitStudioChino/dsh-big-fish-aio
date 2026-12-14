@@ -1,3 +1,4 @@
+import { withPeer } from '../../../tests/host-peer.mjs'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'node:fs'
@@ -40,12 +41,12 @@ function harness(slots = [slot('a', ['session-one'])]) {
   const agent = first.agent
   let agents = [agent]
   const ctx = {
-    get: name => name === 'connection' ? { requestRejection: () => undefined } : undefined,
+    get: () => undefined,
     agents: { list: () => agents, roots: () => agents },
     effect(fn) { const off = fn(); if (typeof off === 'function') effects.push(off) },
     interval(fn) { intervals.push(fn); return () => {} },
     on: () => () => {},
-    webServer: { register(route) { routes.set(route.path, route.handler); return () => {} } },
+    webServer: { register(route) { routes.set(route.path, withPeer(route.handler)); return () => {} } },
     llm: { async *stream() {
       let release
       const pending = new Promise(resolve => { release = resolve })

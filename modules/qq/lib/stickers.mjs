@@ -453,13 +453,8 @@ export function createStickers({ home, ctx, workspace = createWorkspaceBinding({
   }
 
   const register = ({ route, protect, json }) => {
-    const authorize = req => {
-      const connection = ctx.get?.('connection')
-      if (!connection?.requestRejection || connection.requestRejection(req)) throw new Error('management_forbidden')
-    }
-    route('/dsh-qq-bridge/stickers', async (req, res) => { authorize(req); if (req.method !== 'GET') throw new Error('请使用 GET'); json(res, view()) })
+    route('/dsh-qq-bridge/stickers', async (req, res) => { if (req.method !== 'GET') throw new Error('请使用 GET'); json(res, view()) })
     route('/dsh-qq-bridge/stickers/file', async (req, res) => {
-      authorize(req)
       const id = new URL(req.url, 'http://localhost').searchParams.get('id')
       if (!validId(id)) throw new Error('无效表情 ID')
       const item = read().items.find(x => x.id === id)

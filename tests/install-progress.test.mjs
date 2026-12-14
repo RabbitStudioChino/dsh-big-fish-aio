@@ -1,3 +1,4 @@
+import { withPeer } from './host-peer.mjs'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'node:fs'
@@ -18,8 +19,7 @@ test('更新进度经过下载、宿主安装和完成，状态接口受管理�
     return new Response(new ReadableStream({ start(controller) { stream = controller; controller.enqueue(bytes.subarray(0, 5)) } }), { headers: { 'content-length': String(bytes.length) } })
   })
   const updater = createSelfUpdate({ packageRoot: root })
-  updater.register({ effect: fn => fn(), webServer: { register: route => routes.set(route.path, route.handler) },
-    get: name => name === 'connection' ? { requestRejection: () => denied ? 401 : null } : undefined,
+  updater.register({ effect: fn => fn(), webServer: { register: route => routes.set(route.path, withPeer(route.handler, () => denied ? 401 : 0)) },
     pluginManager: { installBundle: () => new Promise(resolve => { notifyHost(resolve) }) },
   }, '/fish')
   const invoke = async (path, method = 'GET', body = {}) => {

@@ -404,23 +404,99 @@ await check('different groups apply independent limits and probabilities', async
   assert.ok(f.state().采样['群:456']); assert.ok(f.state().采样['群:789'])
 }, { group: true, config: { 绑定: [sampledBinding({ 读取最多条: 1 }), sampledBinding({ 号码: '789', 会话: 'session-Y', 读取间隔分: 15, 回复概率: 0 })] } })
 
-for (const older of [false, true]) await check(`latest reply is plain, older target quoted: ${older}`, async f => {
+const groupReply = (binding, config) => ({ group: true, config: {
+  试运行: false, 转群: true, 发图: false, 拆段间隔毫秒: 0, 绑定: [sampledBinding(binding)], ...config,
+} })
+const realtime = { 启用读取间隔: false }
+function startReply(a, turn = 1) {
+  a.bridge.收到事件({ id: 'session-X' }, { type: 'turn/start', data: { turn } })
+  a.bridge.收到事件({ id: 'session-X' }, { type: 'user/message', data: a.calls[turn - 1] })
+}
+async function sendReply(f, a, text, turn = 1) {
+  a.bridge.收到事件({ id: 'session-X' }, { type: 'assistant/message', data: { turn, message: { role: 'assistant', content: [{ type: 'text', text }] } } })
+  a.bridge.收到事件({ id: 'session-X' }, { type: 'turn/end', data: { turn, reason: { kind: 'completed' } } })
+  await settle()
+  for (let i = 0; i < 5 && f.fastTimers().length; i++) { await f.fireFast(); await settle() }
+  return f.requests.filter(([url]) => url.endsWith('/send_group_msg')).map(([, options]) => JSON.parse(options.body).message)
+}
+const quote = id => ({ type: 'reply', data: { id } })
+const body = text => ({ type: 'text', data: { text } })
+const named = { age: 2, segments: [{ type: 'at', data: { qq: '10001' } }, body('question')] }
+
+for (const id of ['10', '11']) await check('sampled replies quote the selected message once without mentions ' + id, async f => {
   const a = f.mount(); f.messages([f.message(10, { age: 2 }), f.message(11, { age: 1 })]); await a.tick()
-  a.bridge.收到事件({ id: 'session-X' }, { type: 'turn/start', data: { turn: 1 } })
-  a.bridge.收到事件({ id: 'session-X' }, { type: 'user/message', data: a.calls[0] })
+  startReply(a)
   const target = a.tools.find(tool => tool.name === 'qq_reply_target')
-  assert.ok(target)
   assert.equal((await target.execute({ message_id: '999999' })).ok, false)
-  if (older) assert.equal((await target.execute({ message_id: '10' })).ok, true)
-  a.bridge.收到事件({ id: 'session-X' }, { type: 'assistant/message', data: { turn: 1, message: { role: 'assistant', content: [{ type: 'text', text: 'first\n\nsecond' }] } } })
-  finishSample(a); await settle()
-  if (f.fastTimers().length) { await f.fireFast(); await settle() }
-  const sent = f.requests.filter(([url]) => url.endsWith('/send_group_msg')).map(([, options]) => JSON.parse(options.body))
-  assert.equal(sent.length, 2)
-  if (older) { assert.equal(sent[0].message[0].type, 'reply'); assert.equal(sent[0].message[0].data.id, '10') }
-  else assert.ok(!sent[0].message.some(x => x.type === 'reply'))
-  assert.ok(!sent[1].message.some(x => x.type === 'reply'))
-}, { group: true, config: { 试运行: false, 转群: true, 发图: false, 拆段间隔毫秒: 0, 绑定: [sampledBinding()] } })
+  assert.equal((await target.execute({ message_id: id })).ok, true)
+  assert.deepEqual(await sendReply(f, a, '@12345 first\n\n@67890 second'), [
+    [quote(id), body('@12345 first')], [body('@67890 second')],
+  ])
+}, groupReply())
+
+await check('one sampled message is quoted automatically', async f => {
+  const a = f.mount(); await a.tick(); startReply(a)
+  assert.deepEqual(await sendReply(f, a, 'answer'), [[quote('1'), body('answer')]])
+  assert.equal(f.historyCalls(), 1)
+}, groupReply())
+
+await check('two queued realtime turns both quote, then a single latest message is plain', async f => {
+  const a = f.mount()
+  f.messages([f.message(10, named)]); await a.tick(); startReply(a)
+  f.messages([f.message(11, named)]); await a.tick()
+  await sendReply(f, a, 'first')
+  startReply(a, 2); await sendReply(f, a, 'second', 2)
+  f.messages([f.message(12)]); await a.tick(); startReply(a, 3)
+  assert.deepEqual(await sendReply(f, a, 'third', 3), [
+    [quote('10'), body('first')], [quote('11'), body('second')], [body('third')],
+  ])
+}, groupReply(realtime, { 合并窗口秒: 0 }))
+
+await check('two answers in one merged turn quote their own IDs even with paragraph splitting off', async f => {
+  const a = f.mount()
+  f.messages([f.message(-10, named), f.message(11, { ...named, user: 124 })]); await a.tick()
+  assert.equal(a.calls.length, 1); startReply(a)
+  assert.deepEqual(await sendReply(f, a, '[回复:-10]第一条\n[回复:999]无效\n[回复：11]第二条'), [
+    [quote('-10'), body('第一条')], [quote('11'), body('第二条')],
+  ])
+}, groupReply(realtime, { 长回复拆段: false }))
+
+await check('a named message followed by chatter remains the default target', async f => {
+  const a = f.mount()
+  f.messages([f.message(10, named), f.message(11, { age: 2 })]); await a.tick(); startReply(a)
+  assert.deepEqual(await sendReply(f, a, 'answer'), [[quote('10'), body('answer')]])
+}, groupReply(realtime))
+
+await check('an image-only sampled reply quotes once', async f => {
+  const a = f.mount(); await a.tick(); startReply(a)
+  const sent = await sendReply(f, a, '![image](https://example.invalid/image.png)')
+  assert.equal(sent.length, 1)
+  assert.deepEqual(sent[0][0], quote('1'))
+  assert.equal(sent[0][1].type, 'image')
+}, groupReply({}, { 发图: true }))
+
+await check('earlier chatter does not force a quote for a single latest realtime question', async f => {
+  const a = f.mount()
+  f.messages([f.message(10, { age: 2 }), f.message(11, named)]); await a.tick(); startReply(a)
+  assert.deepEqual(await sendReply(f, a, 'answer'), [[body('answer')]])
+}, groupReply(realtime))
+
+for (const mode of ['newer', 'unavailable', 'latest']) await check('recheck group history before realtime send ' + mode, async f => {
+  const a = f.mount(); await a.tick(); startReply(a)
+  if (mode === 'newer') f.messages([f.message(2, { user: 124 })])
+  if (mode === 'unavailable') f.fetch(url => {
+    if (url.endsWith('_msg_history')) throw Error('offline')
+    return f.defaultFetch(url)
+  })
+  const sent = await sendReply(f, a, 'answer')
+  assert.deepEqual(sent, [mode === 'latest' ? [body('answer')] : [quote('1'), body('answer')]])
+  assert.equal(f.historyCalls(), 2)
+  assert.deepEqual(f.state().已转, [1])
+  if (mode === 'newer') {
+    await a.tick(); startReply(a, 2)
+    assert.deepEqual((await sendReply(f, a, 'followup', 2)).at(-1), [quote('2'), body('followup')])
+  }
+}, groupReply({ 读取间隔分: 0, 回复冷却秒: 0 }, { 合并窗口秒: 0 }))
 
 await check('disabled interval bypasses sampling and probability without erasing stored values', async f => {
   const a = f.mount(); f.messages([f.message(1, { age: 2 })]); await a.tick()

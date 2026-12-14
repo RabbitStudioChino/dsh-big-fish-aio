@@ -1,0 +1,20 @@
+{
+  "schemaVersion": 1,
+  "releaseId": "v1.2.5",
+  "version": "1.2.5",
+  "channel": "stable",
+  "title": "大肥鱼 1.2.5",
+  "publishedAt": "2026-12-14T13:12:41.320Z",
+  "sections": [
+    {
+      "id": "updates",
+      "title": "更新与兼容性",
+      "items": [
+        {
+          "id": "updates.dsh_compatibility",
+          "title": "支持 DSH 0.3.0-rc.2 并放弃老版本适配。"
+        }
+      ]
+    }
+  ]
+}

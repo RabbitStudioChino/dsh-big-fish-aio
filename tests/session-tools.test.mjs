@@ -1,3 +1,4 @@
+import { withPeer } from './host-peer.mjs'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { createSessionTools } from '../modules/qq/lib/session-tools.mjs'
@@ -208,8 +209,8 @@ test('QQ 宿主入口修复现有绑定，创建入口传递预设，恢复入�
         return { agent: created }
       },
     },
-    webServer: { register(route) { routes.set(route.path, route.handler); return () => {} } },
-    get(name) { return name === 'connection' ? { requestRejection: () => undefined } : f.ctx.get(name) || this[name] },
+    webServer: { register(route) { routes.set(route.path, withPeer(route.handler)); return () => {} } },
+    get(name) { return f.ctx.get(name) || this[name] },
   }
   try {
     const host = await import('../modules/qq/lib/host.js?session-tools-host')

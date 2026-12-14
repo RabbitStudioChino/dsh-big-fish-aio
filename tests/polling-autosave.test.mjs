@@ -1,3 +1,4 @@
+import { withPeer } from './host-peer.mjs'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { mkdtempSync, rmSync } from 'node:fs'
@@ -12,8 +13,8 @@ test('保存消息轮询间隔后立即替换旧定时器，重复保存不重�
   try {
     apply({ effect(fn) { const off = fn(); if (off) cleanups.push(off) }, on: () => () => {},
       interval(fn, ms) { const timer = { ms, stopped: false }; timers.push(timer); return () => { timer.stopped = true } },
-      agents: { list: () => [] }, sessions: { list: () => [] }, get: name => name === 'connection' ? { requestRejection: () => null } : null,
-      webServer: { register(route) { routes.set(route.path, route.handler); return () => {} } } })
+      agents: { list: () => [] }, sessions: { list: () => [] }, get: () => null,
+      webServer: { register(route) { routes.set(route.path, withPeer(route.handler)); return () => {} } } })
     const initial = timers.find(timer => timer.ms === 2000)
     assert.ok(initial)
     const save = async () => {

@@ -3470,14 +3470,10 @@
   }
 }
 
-/* ── QQ 语音转写 ─────────────────────────────────────────── */
+/* ── QQ 语音 ─────────────────────────────────────────── */
 
 .big-fish .qq-voice-card .fish-form-row {
   padding: 17px 0;
-}
-
-.big-fish .qq-voice-env {
-  margin-bottom: 6px;
 }
 
 .big-fish .qq-voice-actions {
@@ -3485,15 +3481,6 @@
   flex-wrap: wrap;
   gap: 10px;
   margin-bottom: 4px;
-}
-
-.big-fish .qq-voice-env .fish-hint {
-  margin-top: 10px;
-}
-
-.big-fish .qq-voice-note {
-  margin-top: 14px;
-  line-height: 1.8;
 }
 
 @container (max-width: 620px) {
@@ -3532,7 +3519,7 @@
   line-height: 1.6;
   text-align: left;
   vertical-align: top;
-  white-space: nowrap;
+  white-space: normal;
 }
 
 .big-fish .qq-voice-cost-table thead th {

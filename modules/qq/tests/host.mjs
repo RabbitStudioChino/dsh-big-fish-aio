@@ -7,10 +7,12 @@
 //   5) /state 路由能回出配置和 NapCat 探活结果
 // 跑法： node tests/host.mjs
 
+import { withPeer } from '../../../tests/host-peer.mjs'
 import { mkdtempSync, writeFileSync as 原写文件, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { EventEmitter } from 'node:events'
+import { endpointKey } from '../lib/memory-sources.mjs'
 import { setImmediate as 下一跳 } from 'node:timers/promises'
 
 const 家 = mkdtempSync(join(tmpdir(), 'qq-bridge-'))
@@ -70,7 +72,23 @@ let 空间列表回 = null         // ⭐ 1.4.1：QQ 空间的假回包
 let 空间详情回 = null
 let 空间动态回 = null
 const 空间请求 = []           // 打到空间那几个 action 上的请求（url + 体）
+const wav = Buffer.from('RIFF....WAVE' + '0'.repeat(48))
+let 语音请求 = 0
 globalThis.fetch = async (url, 选项) => {
+  if (url === 'https://api.deepseek.com/v1/tools/asr') {
+    语音请求++
+    if (选项.body.get('file').size !== wav.length) throw Error('缺少 WAV')
+    return Response.json({ text: '晚上吃什么', duration_ms: 1201 })
+  }
+  if (url === 'https://api.deepseek.com/v1/tools/tts') {
+    语音请求++
+    if (JSON.parse(选项.body).voice_id !== 'tide') return new Response(null, { status: 400 })
+    return new Response(wav)
+  }
+  if (url.endsWith('/get_record')) {
+    const { file, out_format } = JSON.parse(选项.body)
+    return Response.json({ status: 'ok', data: { base64: file === 'test.silk' && out_format === 'wav' ? wav.toString('base64') : '' } })
+  }
   const 体 = JSON.parse((选项 && 选项.body) || '{}')
   const u = String(url)
   请求头们.push({ url: u, headers: (选项 && 选项.headers) || {} })
@@ -206,17 +224,16 @@ const ctx = {
     return () => {}
   },
   effect: (fn) => { const 摘 = fn(); return () => { try { 摘 && 摘() } catch {} } },
-  webServer: { register: (o) => 路由.set(o.path, o.handler) },
+  webServer: { register: (o) => 路由.set(o.path, withPeer(o.handler, () => 鉴权回)) },
   logger: { info: (t) => { try { (globalThis.__桥日志 ||= []).push(String(t)) } catch {} } },
   agents: { get: (id) => (String(id) === 'session-X' ? (X活着 ? 假agent : undefined) : (String(id) === 'session-G' ? (G活着 ? 假群agent : undefined) : undefined)) },
   sessions: { flush: async () => {} },
+  get: () => undefined,
   interval: (fn) => { 轮询回调 = fn; return () => {} },
-  get: (名) => (名 === 'connection' ? 假连接 : undefined),
 }
 
-// ⭐ 1.5.0：管理接口那道门（默认给 undefined = 宿主说「这个请求没问题」）
+// ⭐ 1.5.0：管理接口那道门（默认传入有效 Peer）
 let 鉴权回 = undefined
-const 假连接 = { requestRejection: () => 鉴权回 }
 
 const 桥 = 模.apply(ctx)
 报('session/event 监听挂上了', 监听.length >= 1)
@@ -294,16 +311,16 @@ const 状态 = 存储[0]
 报('/state 回出配置', 状态 && 状态.ok === true && 状态.配置 && 状态.配置.总开关 === false, JSON.stringify(状态 && 状态.配置))
 报('/state 探到 NapCat 那个号', 状态 && 状态.NapCat状态 && 状态.NapCat状态.昵称 === '测试号' && 状态.NapCat状态.用户 === 10001, JSON.stringify(状态 && 状态.NapCat状态))
 
-// 管理接口保留宿主的 401 / 403；缺失和报错由根目录的管理鉴权回归测试覆盖。
+// 管理接口拒绝失效或无权限的 Peer；缺失和报错由根目录的管理鉴权回归测试覆盖。
 鉴权回 = 403
 存储.length = 0
 await 路由.get('/dsh-qq-bridge/save')([JSON.stringify({ 总开关: true })], fakeRes)
-报('1.5.0 管理接口：宿主说 403 → 拒，而且不落配置',
+报('1.5.0 管理接口：非本人 → 拒，而且不落配置',
   存储[0] && 存储[0].ok === false && 存储[0].说 === 'management_forbidden', JSON.stringify(存储[0]))
 鉴权回 = 401
 存储.length = 0
 await 路由.get('/dsh-qq-bridge/state')([], fakeRes)
-报('1.5.0 管理接口：宿主说 401 → 拒 /state（它的配置里有令牌，不能裸奔）',
+报('1.5.0 管理接口：Peer 已失效 → 拒 /state（它的配置里有令牌，不能裸奔）',
   存储[0] && 存储[0].ok === false && 存储[0].说 === 'authentication_required', JSON.stringify(存储[0]))
 鉴权回 = undefined
 存储.length = 0
@@ -934,14 +951,23 @@ await 轮询回调()
 await new Promise((r) => setTimeout(r, 40))
 报('把它点活之后：下一跳自己就转进去了（不丢）', 转进的.length === 之前死 + 1 && JSON.stringify(转进的.at(-1)?.content?.[0]?.text || '').includes('死着的时候说的话'), JSON.stringify(转进的.at(-1)?.content?.[0]?.text))
 
-// ㉚ 语音转写：语音条 → 交给外部命令 → 变成文字（插件自己不带模型）
-const 假ASR = join(家, '假asr.js')
-// 可控的合成子进程延迟，覆盖启动耗时超过旧 300ms 窗口的情况。
-const ASR延迟 = Number(process.env.QQ_TEST_ASR_DELAY_MS || 0)
-if (!Number.isFinite(ASR延迟) || ASR延迟 < 0 || ASR延迟 > 3000) throw new Error('QQ_TEST_ASR_DELAY_MS 必须在 0..3000')
-writeFileSync(假ASR, `setTimeout(() => process.stdout.write('这条语音说的是：晚上吃什么'), ${ASR延迟})\n`, 'utf8')
-const 坏ASR = join(家, '坏asr.js')
-writeFileSync(坏ASR, "process.stderr.write('模型没装'); process.exit(1)" + String.fromCharCode(10), 'utf8')
+// ㉚ 仅使用模拟 OneBot 和 DeepSeek 响应。
+ctx.workspaceRegistry = { list: () => [{ id: 'voice-test', path: 家 }] }
+const voiceKeys = new Map()
+ctx.credentials = {
+  resolve: async key => ({ value: voiceKeys.get(key) }), set: (key, value) => voiceKeys.set(key, value), unset: key => voiceKeys.delete(key),
+}
+const saveKey = async (key, origin = 'http://localhost') => {
+  const req = Object.assign([JSON.stringify({ key })], { method: 'POST', headers: { origin, host: 'localhost' } })
+  await 路由.get('/dsh-qq-bridge/voice-key')(req, fakeRes)
+  return 存储.pop()
+}
+报('跨站请求不能设置语音密钥', !(await saveKey('foreign', 'https://foreign.invalid')).ok && !voiceKeys.size)
+const savedKey = await saveKey('synthetic-voice-key')
+await 路由.get('/dsh-qq-bridge/state')([], fakeRes)
+const keyStatus = 存储.pop()
+报('状态仅公开配置标志，密钥不进入 QQ 配置和响应', savedKey.configured && keyStatus.语音独立密钥 &&
+  !JSON.stringify([savedKey, keyStatus, readFileSync(join(家, 'qq-bridge-config.json'), 'utf8')]).includes('synthetic-voice-key'))
 const 语音段 = (f) => [
   { type: 'text', data: { text: '发你条语音' } },
   { type: 'record', data: { file: f } },
@@ -978,31 +1004,28 @@ const 跑一遍 = async (配置补, id, 段) => {
   await 下一跳()
   return text
 }
-const 真音频 = join(家, 'voice.silk')
-writeFileSync(真音频, Buffer.from([1, 2, 3]))
-const 转写命令 = (脚本) => '"' + process.execPath + '" "' + 脚本 + '" "{file}"'
-const 转写开 = await 跑一遍({ 语音转写: true, 转写命令: 转写命令(假ASR), 转写超时秒: 20 }, 9100, 语音段(真音频))
-报('语音转写开着 → 语音条变成文字', 转写开.includes('（语音）') && 转写开.includes('晚上吃什么'), 转写开)
-const 转写关 = await 跑一遍({ 语音转写: false, 转写命令: 转写命令(假ASR) }, 9101, 语音段(真音频))
-报('语音转写关着 → 还是 [语音]', 转写关.includes('[语音]') && !转写关.includes('晚上吃什么'), 转写关)
-const 转写坏 = await 跑一遍({ 语音转写: true, 转写命令: 转写命令(坏ASR), 转写超时秒: 20 }, 9102, 语音段(真音频))
-报('命令失败 → 明说转写失败（不吞掉整条消息）', 转写坏.includes('转写失败') && 转写坏.includes('发你条语音'), 转写坏)
-// QQ 给的 file 是 https://multimedia.nt.qq.com.cn/download?appid=…
-const 转写链 = await 跑一遍({ 语音转写: true, 转写命令: 转写命令(假ASR), 转写超时秒: 20 }, 9103,
-  语音段('https://multimedia.nt.qq.com.cn/download?appid=1407&fileid=abc&spec=0'))
-报('语音的 file 是网络地址时 → 先下载到本地再转写', 转写链.includes('（语音）') && 转写链.includes('晚上吃什么'), 转写链)
-const 音频目录 = join(家, 'audio')
-const 落下的 = (() => { try { return readFileSync(join(音频目录, 'qq-voice-9103.amr')).length } catch (e) { return -1 } })()
-报('下下来的音频确实落在 qq-bridge/audio 里', 落下的 === 4, String(落下的))
-
-// ㉛ 语音依赖：状态接口（没装好时是「未就绪」）+ 一键装立刻返回不挂住请求
-存储.length = 0
-await 路由.get('/dsh-qq-bridge/asr-status')([], fakeRes)
-const asr状态 = 存储[0]
-报('/asr-status 能回状态（没装时未就绪）', asr状态 && asr状态.ok === true && asr状态.就绪 === false && Array.isArray(asr状态.步骤), JSON.stringify({ ok: asr状态 && asr状态.ok, 就绪: asr状态 && asr状态.就绪 }))
-报('状态里带了「装好之后该填的命令」（含 asr_cli.py 和 {file}）', String(asr状态.命令 || '').includes('asr_cli.py') && String(asr状态.命令 || '').includes('{file}'), String(asr状态.命令))
-// ⚠ 不在这里真的点「装依赖」—— 那会起 pip，把临时目录占住、清理不掉。
-//   这里只验「路有、状态能取」，真装交给插件页上的按钮（人工点）。
+const 语音设置 = { 语音识别: true, 工作区: 'voice-test' }
+const 转写开 = await 跑一遍(语音设置, 9100, 语音段('test.silk'))
+报('识别一次并将结果转入会话', 转写开.includes('（语音）晚上吃什么') && 语音请求 === 1)
+const 转写关 = await 跑一遍({ 语音转写: true, 转写命令: 'legacy' }, 9101, 语音段('test.silk'))
+报('旧转写开关不授权上传', 转写关.includes('[语音]') && 语音请求 === 1)
+const 转写坏 = await 跑一遍(语音设置, 9102, 语音段('bad.silk'))
+报('转码失败保留其余内容', 转写坏.includes('识别失败') && 转写坏.includes('发你条语音') && 语音请求 === 1)
+报('移除安装与状态路由', !路由.has('/dsh-qq-bridge/asr-status') && !路由.has('/dsh-qq-bridge/asr-install'))
+const 发音配置 = 模.归一化({ ...语音设置, 总开关: true, 试运行: false, 语音合成: true, 语音音色: 'tide',
+  绑定: [{ 类型: '私聊', 号码: '123', 会话: 'session-X' }, { 类型: '群', 号码: '456', 会话: 'session-G' }] })
+发了.length = 0
+await 桥.发到QQ(发音配置, '你好吗', [], 'session-X')
+await 桥.发到QQ(发音配置, '群聊', [], 'session-G')
+报('私聊和群聊使用男声发送独立语音条', 发了.length === 2 && 发了.every(x => x.体.message[0].type === 'record') && 语音请求 === 3)
+await 桥.发到QQ({ ...发音配置, 语音音色: 'stella' }, '文字兜底', [], 'session-X')
+报('合成报错仅发一次文字', 发了.length === 3 && 发了.at(-1).体.message[0].data.text === '文字兜底')
+const 引用前请求 = 语音请求
+await 桥.发到QQ(发音配置, '引用回答', [], 'session-G', [], undefined, { 群号: '456', 端点: endpointKey(发音配置), id: '11', 最新: '11', 必引: true })
+报('群聊引用保留文字且不调用语音合成', 语音请求 === 引用前请求 && 发了.at(-1).体.message[0].type === 'reply' && 发了.at(-1).体.message[1].data.text === '引用回答')
+报('清空独立语音密钥', (await saveKey('')).configured === false && !voiceKeys.size)
+delete ctx.credentials
+delete ctx.workspaceRegistry
 
 // ㉜ 旧消息不补投（会话关着攒下来的，别一打开就冒出来）
 writeFileSync(join(家, 'qq-bridge-config.json'), JSON.stringify({ 合并窗口秒: 0,
@@ -1046,13 +1069,6 @@ const 之前补 = 转进的.length
 await 轮询回调()
 await new Promise((r) => setTimeout(r, 40))
 报('没水位记录的聊天：历史消息不补投（从此刻开始算）', 转进的.length === 之前补, '转进=' + 转进的.length)
-
-// ㉞ 下载进度：状态接口里要能拿到「已下 / 总 / 百分比 / 速度」
-存储.length = 0
-await 路由.get('/dsh-qq-bridge/asr-status')([], fakeRes)
-const asr2 = 存储[0]
-报('/asr-status 带下载进度字段（没在下载时是 null）', asr2 && asr2.下载 === null, JSON.stringify(asr2 && asr2.下载))
-报('/asr-status 带「模型就绪 / 模型目录」', asr2 && typeof asr2.模型就绪 === 'boolean' && String(asr2.模型目录 || '').includes('models'), JSON.stringify({ 就绪: asr2 && asr2.模型就绪, 目: asr2 && asr2.模型目录 }))
 
 // ㉟ 开了「只发 [QQ] 块」时，转进去的消息里要点明这个约定（不然它压根不会写块）
 writeFileSync(join(家, 'qq-bridge-config.json'), JSON.stringify({ 合并窗口秒: 0,

@@ -1758,8 +1758,8 @@ export function apply(ctx) {
     mounted.clear()
   })
 
-  const 只认本人 = (handler) => async (req, res) => {
-    const 拒 = await managementRejection(ctx, req)
+  const 只认本人 = (handler) => async (req, res, peer) => {
+    const 拒 = managementRejection(peer)
     if (拒) {
       diag('管理接口拒绝请求（' + 拒 + '）')
       try {
@@ -1777,6 +1777,7 @@ export function apply(ctx) {
     ctx.effect(() => ctx.webServer.register({
       kind: 'exact',
       path: '/dsh-feiyu-mood/state',
+      auth: 'required',
       handler: 只认本人(async (req, res) => {
         try {
           // ⭐ 多份心情：?key= 指**这一份的 id**（老界面传会话 id 也认，会换成它归属的份）；
@@ -1882,6 +1883,7 @@ export function apply(ctx) {
 
   ctx.effect(() => ctx.webServer.register({
     kind: 'exact', path: '/dsh-feiyu-mood/charm-image',
+    auth: 'required',
     handler: 只认本人(async (req, res) => {
       try {
         const tier = new URL(req.url, 'http://localhost').searchParams.get('tier') || ''
@@ -1912,14 +1914,11 @@ export function apply(ctx) {
     }),
   }))
 
-  // ⭐ 2026-11-04 补：管理接口只认本人。
-  //   绑 127.0.0.1 只挡别的机器，挡不住**同一台机器上的浏览器**（CORS 只管读响应，不管请求被执行）。
-  //   策略照 dsh-fish-memory：拿不到 connection / 老宿主没这接口 / 自己抛错 → 一律放行，
-  //   只有宿主明确 401/403 才拒，绝不因为鉴权把设置页和挂饰弄坏。
   try {
     ctx.effect(() => ctx.webServer.register({
       kind: 'exact',
       path: '/dsh-feiyu-mood/config',
+      auth: 'required',
       handler: 只认本人(async (req, res) => {
         try {
           if (req.method === 'POST') {
@@ -1944,6 +1943,7 @@ export function apply(ctx) {
     ctx.effect(() => ctx.webServer.register({
       kind: 'exact',
       path: '/dsh-feiyu-mood/models',
+      auth: 'required',
       handler: 只认本人(async (req, res) => {
         const providers = []
         try {
@@ -1964,6 +1964,7 @@ export function apply(ctx) {
     ctx.effect(() => ctx.webServer.register({
       kind: 'exact',
       path: '/dsh-feiyu-mood/reset',
+      auth: 'required',
       handler: 只认本人(async (req, res) => {
         try {
           const 份列表 = 当前份列表()
@@ -1988,6 +1989,7 @@ export function apply(ctx) {
     ctx.effect(() => ctx.webServer.register({
       kind: 'exact',
       path: '/dsh-feiyu-mood/sessions',
+      auth: 'required',
       handler: 只认本人(async (req, res) => {
         const list = 会话清单()
         return sendJson(res, 200, { ok: true, sessions: list, current: cfg.targetSession })
@@ -2003,6 +2005,7 @@ export function apply(ctx) {
     ctx.effect(() => ctx.webServer.register({
       kind: 'exact',
       path: '/dsh-feiyu-mood/workspaces',
+      auth: 'required',
       handler: 只认本人(async (req, res) => {
         try {
           const 工作区们 = 工作区清单()

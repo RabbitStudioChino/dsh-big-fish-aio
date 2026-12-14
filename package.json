@@ -1,6 +1,6 @@
 {
   "name": "dsh-big-fish-aio",
-  "version": "1.2.1",
+  "version": "1.2.5",
   "description": "大肥鱼：统一管理 QQ 互通、历史导入、长期记忆、鱼的心情、主动搭话与插件更新。",
   "license": "SEE LICENSE IN LICENSE",
   "author": "Yuuyuko-uu (https://github.com/Yuuyuko-uu)",
@@ -9,7 +9,7 @@
   ],
   "engines": {
     "node": ">=22",
-    "dsh": ">=0.2.1-rc.2"
+    "dsh": ">=0.3.0-rc.2"
   },
   "type": "module",
   "main": "index.js",
@@ -137,11 +137,11 @@
     "modules/qq/lib/session-tools.mjs",
     "modules/qq/lib/sticker-tag-prompt.mjs",
     "modules/qq/lib/stickers.mjs",
+    "modules/qq/lib/voice.mjs",
     "modules/qq/lib/workspace.mjs",
     "modules/qq/LICENSE",
     "modules/qq/package.json",
     "modules/qq/README.md",
-    "modules/qq/tools/asr_cli.py",
     "modules/qq/tools/voice/README.md",
     "modules/qq/tools/voice/start-voice-recording.bat",
     "modules/qq/tools/voice/record-voice.mjs",

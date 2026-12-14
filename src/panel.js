@@ -24,13 +24,13 @@ const DESCRIPTIONS = [
   '管理更新渠道，查看版本与项目来源。',
 ]
 const submenus = {
-  1: ['连接', '绑定', '消息策略', '群聊频率', '角色设定', 'QQ 账号', 'QQ 空间', '表情包', '语音转写', '语音发送', '图片与文件', '聊天记录'].map(x => [x, x]),
+  1: ['连接', '绑定', '消息策略', '群聊频率', '角色设定', 'QQ 账号', 'QQ 空间', '表情包', 'QQ 语音', '图片与文件', '聊天记录'].map(x => [x, x]),
   2: ['记忆库', 'RAG 语义召回'].map(x => [x, x]),
   3: [['mood', '心情'], ['bind', '会话绑定'], ['judge', '判断与注入'], ['charm', '挂饰']],
 }
 const TAB_ENGLISH = ['OVERVIEW', 'QQ LINK', 'MEMORY', 'MOOD', 'PROACTIVE MESSAGES', 'SCHEDULED MESSAGES', 'OPEN PLATFORM', 'FILE MANAGER', 'RUNTIME LOGS', 'TOKEN USAGE', 'UPDATES & SOURCES']
 const SUBMENU_ENGLISH = {
-  1: ['CONNECTION', 'BINDINGS', 'MESSAGE POLICIES', 'GROUP FREQUENCY', 'ROLES', 'QQ ACCOUNT', 'QQ SPACE', 'STICKERS', 'SPEECH TO TEXT', 'TEXT TO SPEECH', 'IMAGES & FILES', 'CHAT HISTORY'],
+  1: ['CONNECTION', 'BINDINGS', 'MESSAGE POLICIES', 'GROUP FREQUENCY', 'ROLES', 'QQ ACCOUNT', 'QQ SPACE', 'STICKERS', 'QQ VOICE', 'IMAGES & FILES', 'CHAT HISTORY'],
   2: ['LIBRARY', 'RAG SEMANTIC RECALL'],
   3: ['MOOD STATUS', 'BINDINGS', 'ASSESSMENT & CONTEXT', 'CHARMS'],
 }
@@ -700,7 +700,7 @@ function Rice({ notify, active = true } = {}) {
     const width = typeof window !== 'undefined' ? Math.min(300, window.innerWidth - 28) : 300
     const rect = event.currentTarget?.getBoundingClientRect?.()
     const clientX = event.clientX ?? rect?.left ?? 0, clientY = event.clientY ?? rect?.bottom ?? 0
-    const height = session ? 150 : 250
+    const height = session ? 180 : 440
     const x = Math.max(10, Math.min(clientX + 14, (typeof window !== 'undefined' ? window.innerWidth : 1200) - width - 10))
     const y = Math.max(10, Math.min(clientY + 14, (typeof window !== 'undefined' ? window.innerHeight : 900) - height - 10))
     setTip({ date, x, y, session })
@@ -712,7 +712,7 @@ function Rice({ notify, active = true } = {}) {
         h('span', { className: 'fish-kicker' }, 'RICE · 鱼粮管理'),
         h('h2', { id: 'rice-threshold-title' }, '阈值设定'),
         h('p', { className: 'fish-modal-desc' }, '金额单位为人民币（元），留空或填 0 关闭对应功能。保存后立即生效。'),
-        [['dailyLimit', '每日鱼粮上限', '按北京时间统计当前工作区每日估算花费（含 RAG）。达到 80% 时私信提醒主人；达到上限自动关闭总开关，次日不会自动开启。'],
+        [['dailyLimit', '每日鱼粮上限', '按北京时间统计当前工作区每日估算花费（含 RAG、语音识别与合成）。达到 80% 时私信提醒主人；达到上限自动关闭总开关，次日不会自动开启。'],
           ['lowBalance', '提醒补充鱼粮', 'DeepSeek 账户人民币余额（含赠金）低于此金额时私信主人续费。不受主动搭话及总开关影响，余额恢复后再次不足才会重新提醒。']].map(([key, label, help], i) =>
           h('label', { className: 'rice-threshold-field', key }, h('strong', null, label + '（人民币元）'),
             h(FishInput, { icon: '¥', type: 'number', min: '0', max: '1000000000', step: 'any', inputMode: 'decimal', autoFocus: i === 0, 'aria-label': label + '（人民币元）', 'aria-describedby': 'rice-help-' + key, disabled: thresholdBusy, value: thresholds[key], placeholder: '0.00', onBlur: event => { const v = event.target.value; if (v !== '' && Number.isFinite(Number(v))) setThresholds(old => ({ ...old, [key]: Number(v).toFixed(2) })) }, onChange: event => setThresholds({ ...thresholds, [key]: event.target.value }) }),
@@ -751,11 +751,14 @@ function Rice({ notify, active = true } = {}) {
         h('span', { className: 'rice-stat-cost' }, '≈ ' + money(summary.cost)),
         h('div', { className: 'rice-summary-details' },
           ...[['输入', summary.input], ['输出', summary.output], ['缓存', summary.cacheRead + summary.cacheWrite], ['RAG', summary.ragTokens]].map(([title, value]) => h('span', { key: title }, title + ' ', h('strong', null, fmt(value))))),
+        h('div', { className: 'rice-summary-details' },
+          h('span', null, '语音输入 ', h('strong', null, fmt(summary.asrSeconds) + ' 秒 · ' + ragMoney(summary.asrCost))),
+          h('span', null, '语音输出 ', h('strong', null, fmt(summary.ttsChars) + ' 字符 · ' + ragMoney(summary.ttsCost)))),
         h('div', { className: 'rice-session-stack', role: 'list', 'aria-label': '各会话 Token 消耗占比' },
           ...summary.sessions.map((session, i) => h('span', { key: session.id, style: { flexGrow: session.total, background: 'var(' + sessionColors[i % sessionColors.length] + ')' },
             role: 'listitem', tabIndex: 0, 'aria-label': (session.title || '未命名会话') + ' · ' + fmt(session.total) + ' Token',
             onMouseEnter: e => showTip(e, rangeLabel, session), onMouseLeave: () => setTip(null), onFocus: e => showTip(e, rangeLabel, session), onBlur: () => setTip(null) }))),
-        h('p', { className: 'fish-muted rice-stack-caption' }, summary.sessions.length ? summary.sessions.length + ' 个会话 · 色段表示各会话 Token 占比，悬停查看明细' : summary.total ? '当前记录未包含会话细分' : '当前范围暂无用量记录'))),
+        h('p', { className: 'fish-muted rice-stack-caption' }, summary.sessions.length ? summary.sessions.length + ' 个会话 · 色段表示各会话 Token 占比，悬停查看明细' : summary.total ? '当前记录未包含会话细分' : summary.cost ? '当前范围仅有语音费用' : '当前范围暂无用量记录'))),
     datePicker ? h(RiceDateRange, { today, from: customFrom, to: customTo, position: datePicker, onClose: () => setDatePicker(null), onApply: (from, to) => {
       setCustomFrom(from); setCustomTo(to); setPeriod('custom'); setDatePicker(null)
     } }) : null,
@@ -790,7 +793,7 @@ function Rice({ notify, active = true } = {}) {
       h('div', { className: 'fish-section-head' }, h('div', null, h('span', { className: 'fish-kicker' }, 'SESSIONS'), h('h3', null, '每个会话的用量')), h('span', { className: 'fish-muted' }, sessions.length + ' 个会话')),
       sessions.length ? h('div', { className: 'rice-table-wrap' },
         h('table', { className: 'rice-table' },
-          h('thead', null, h('tr', null, ...['会话', '今日', '全部', '输入', '输出', '缓存', 'Qwen RAG', '金额'].map(x => h('th', { key: x }, x)))),
+          h('thead', null, h('tr', null, ...['会话', '今日', '全部', '输入', '输出', '缓存', 'Qwen RAG', '语音输入', '语音输出', '总支出'].map(x => h('th', { key: x }, x)))),
           h('tbody', null,
             ...sessions.map(s => h('tr', { key: s.id },
               h('td', null, h('span', { className: 'rice-session-title' }, s.title || s.id.slice(-12)), h('span', { className: 'rice-session-id' }, s.id.slice(-8))),
@@ -800,6 +803,8 @@ function Rice({ notify, active = true } = {}) {
               h('td', null, fmt(s.全部?.output)),
               h('td', null, fmt((s.全部?.cacheRead || 0) + (s.全部?.cacheWrite || 0))),
               h('td', null, fmt(s.全部?.ragTokens)),
+              h('td', null, fmt(s.全部?.asrSeconds) + ' 秒 · ' + ragMoney(s.全部?.asrCost)),
+              h('td', null, fmt(s.全部?.ttsChars) + ' 字符 · ' + ragMoney(s.全部?.ttsCost)),
               h('td', null, money(s.全部?.cost || 0))))
           )
         )
@@ -809,17 +814,19 @@ function Rice({ notify, active = true } = {}) {
         h('div', { className: 'rice-tip-date' }, tip.date),
         h('div', { className: 'rice-tip-label' }, tip.session.title || '未命名会话'),
         h('div', { className: 'rice-tip-total' }, fmt(tip.session.total), h('span', null, ' TOKEN')),
+        h('div', { className: 'rice-tip-cost' }, '≈ ' + money(tip.session.cost)),
         h('div', { className: 'rice-stat-sub' }, '占当前范围 ' + (summary.total ? tip.session.total / summary.total * 100 : 0).toFixed(1) + '%')) : h(React.Fragment, null,
       h('div', { className: 'rice-tip-date' }, tip.date),
       h('div', { className: 'rice-tip-total' }, fmt(tipDay?.total || 0), h('span', null, ' TOKEN')),
       h('div', { className: 'rice-tip-cost' }, '≈ ' + money(tipDay?.cost || 0)),
       h('div', { className: 'rice-stat-sub' }, 'Qwen RAG ' + fmt(tipDay?.ragCalls) + ' 次 · 估算 ' + ragMoney(tipDay?.ragCost)),
+      h('div', { className: 'rice-stat-sub' }, '语音输入 ' + ragMoney(tipDay?.asrCost) + ' · 输出 ' + ragMoney(tipDay?.ttsCost)),
       h('div', { className: 'rice-tip-label' }, '会话细分'),
       (tipDay?.sessions || []).length
         ? [...tipDay.sessions].slice(0, 6).map((s, i) => {
             const pct = tipDay.total ? Math.round(s.total / tipDay.total * 100) : 0
             return h('div', { key: s.id || i, className: 'rice-tip-row' },
-              h('div', { className: 'rice-tip-row-head' }, h('span', null, s.title || s.id.slice(-8)), h('strong', null, fmt(s.total)), h('em', null, pct + '%')),
+              h('div', { className: 'rice-tip-row-head' }, h('span', null, s.title || s.id.slice(-8)), h('strong', null, fmt(s.total) + ' · ' + money(s.cost)), h('em', null, pct + '%')),
               h('div', { className: 'rice-tip-bar' }, h('i', { style: { width: Math.max(2, pct) + '%' } })))
           })
         : h('div', { className: 'rice-tip-empty' }, '当日无记录'))) : null)

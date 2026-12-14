@@ -1,3 +1,4 @@
+import { withPeer } from './host-peer.mjs'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { mkdtempSync, readFileSync, writeFileSync, rmSync } from 'node:fs'
@@ -31,9 +32,9 @@ async function fixture() {
   globalThis.fetch = async () => Response.json({ status: 'ok', data: { user_id: 998877 } })
   const ctx = {
     agents: { get: id => agents.get(id), list: () => [...agents.values()] }, sessions: { list: () => [] },
-    get: name => name === 'connection' ? { requestRejection: () => undefined } : null, on: () => () => {}, interval(fn) { tick = fn; return () => {} },
+    get: () => undefined, on: () => () => {}, interval(fn) { tick = fn; return () => {} },
     effect(fn) { const off = fn(); if (off) effects.push(off) },
-    webServer: { register({ path, handler }) { routes.set(path, handler); return () => routes.delete(path) } },
+    webServer: { register({ path, handler }) { routes.set(path, withPeer(handler)); return () => routes.delete(path) } },
   }
   const host = await import('../modules/qq/lib/host.js?special=' + ++serial)
   host.apply(ctx)

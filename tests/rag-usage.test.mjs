@@ -1,3 +1,4 @@
+import { withPeer } from './host-peer.mjs'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { mkdtempSync, mkdirSync, readFileSync, writeFileSync, appendFileSync, rmSync } from 'node:fs'
@@ -80,12 +81,12 @@ test('吃大米饭按工作区和请求日期汇总 RAG，费用和 Token 合入
       agents: { list: () => [] }, sessions: { list: () => [] },
       sessionTitle: { get: () => ({ title: 'Synthetic session' }) },
       workspaceRegistry: { list: () => [{ id: 'selected', path: workspace }] },
-      get: name => name === 'connection' ? { requestRejection: () => undefined } : undefined,
+      get: () => undefined,
       inject(services, callback) {
         assert.deepEqual(services, ['bigFishOpenPlatform'])
         injectPlatform = callback
       },
-      webServer: { register(r) { routes.set(r.path, r.handler); return () => {} } } })
+      webServer: { register(r) { routes.set(r.path, withPeer(r.handler)); return () => {} } } })
     assert.equal(riceManifest, undefined)
     injectPlatform({
       bigFishOpenPlatform: { register(manifest) { riceManifest = manifest; return () => {} } },
@@ -130,7 +131,21 @@ test('吃大米饭按工作区和请求日期汇总 RAG，费用和 Token 合入
     assert.equal(result.会话[0].全部.total, 3000)
     assert.equal(result.会话[0].全部.cost, 0.0015)
     assert.equal(result.会话[0].今天.cost, 0.001)
-    await saveThresholds({ dailyLimit: 0.0009, lowBalance: 0 })
+    const voice = [
+      { sessionId: 'session-a', type: 'asr', units: 36, cost: 0.0039, at: now, workspace: key },
+      { sessionId: 'session-a', type: 'tts', units: 100, cost: 0.015, at: yesterday, workspace: key },
+      { sessionId: 'voice-only', type: 'tts', units: 100, cost: 0.015, at: now, workspace: key },
+      { sessionId: 'session-a', type: 'tts', units: 100, cost: 0.015, at: now, workspace: 'elsewhere' },
+    ]
+    writeFileSync(join(home, 'qq-voice-usage.jsonl'), voice.map(e => JSON.stringify(e)).join('\n'))
+    const report = riceManifest.operations.find(op => op.id === 'workspace_usage').handler()
+    assert.equal(report.total.totalTokens, 3000)
+    assert.ok(Math.abs(report.total.estimatedCostCny - 0.0354) < 1e-10)
+    assert.ok(Math.abs(report.today.estimatedCostCny - 0.0199) < 1e-10)
+    const usage = riceManifest.operations.find(op => op.id === 'session_usage').handler
+    assert.ok(Math.abs(usage({}, { sessionId: 'session-a' }).total.estimatedCostCny - 0.0204) < 1e-10)
+    assert.deepEqual(usage({}, { sessionId: 'voice-only' }).today, { totalTokens: 0, estimatedCostCny: 0.015 })
+    await saveThresholds({ dailyLimit: 0.01, lowBalance: 0 })
     const power = Readable.from([JSON.stringify({ 开: true })])
     Object.assign(power, { method: 'POST', headers: { host: 'localhost' } })
     let denied
@@ -157,7 +172,7 @@ test('吃大米饭合并 Qwen RAG 明细，使用已含 RAG 的总额并兼容�
   for (const rag of [{}, { ...emptyRagUsage(), ragCalls: 2, ragTokens: 8, ragCost: 0.25 }]) {
     let index = 0, tip = null
     const total = { input: 80 + (rag.ragTokens || 0), output: 10, cacheRead: 10, cacheWrite: 0,
-      total: 100 + (rag.ragTokens || 0), cost: 1 + (rag.ragCost || 0), ...rag }
+      total: 100 + (rag.ragTokens || 0), cost: 1.015 + (rag.ragCost || 0), ttsChars: 100, ttsCost: 0.015, ...rag }
     const data = { days: [{ date: today, ...total }], 全部: total, 今天: today,
       会话: [{ id: 'synthetic-session', title: 'Test session', 今天: total, 全部: total }] }
     const React = { createElement: (type, props, ...children) => ({ type, props, children }),
@@ -176,10 +191,11 @@ test('吃大米饭合并 Qwen RAG 明细，使用已含 RAG 的总额并兼容�
     assert.equal(summaryNodes.find(n => n.props?.className === 'rice-stat-cost').children[0], '≈ ¥' + total.cost.toFixed(3))
     assert.ok(JSON.stringify(summaryCard).includes('RAG '))
     assert.deepEqual(nodes.filter(n => n.type === 'th').map(n => n.children[0]),
-      ['会话', '今日', '全部', '输入', '输出', '缓存', 'Qwen RAG', '金额'])
+      ['会话', '今日', '全部', '输入', '输出', '缓存', 'Qwen RAG', '语音输入', '语音输出', '总支出'])
     const cells = nodes.filter(n => n.type === 'td')
     assert.equal(cells[6].children[0], String(rag.ragTokens || 0))
-    assert.equal(cells[7].children[0], '¥' + total.cost.toFixed(3))
+    assert.match(cells[8].children[0], /100 字符 · ¥0.015000/)
+    assert.equal(cells[9].children[0], '¥' + total.cost.toFixed(3))
     // 两个图表共用同一提示框，分别触发并检查文案。
     for (const className of ['rice-hit', 'rice-heat-cell']) {
       const hit = nodes.filter(n => n.props?.className === className && n.props.onMouseEnter &&
@@ -188,6 +204,8 @@ test('吃大米饭合并 Qwen RAG 明细，使用已含 RAG 的总额并兼容�
       hit.props.onMouseEnter({ clientX: 100, clientY: 100 })
       index = 0
       const tooltip = flatten(render()).find(n => n.props?.role === 'tooltip')
+      assert.ok(JSON.stringify(tooltip).includes('输出 ¥0.015000'))
+      assert.ok(JSON.stringify(tooltip).includes(total.cost.toFixed(3)))
       assert.ok(JSON.stringify(tooltip).includes('Qwen RAG ' + (rag.ragCalls || 0) + ' 次'))
     }
   }

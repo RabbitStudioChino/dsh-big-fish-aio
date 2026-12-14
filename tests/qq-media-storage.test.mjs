@@ -49,9 +49,9 @@ test('重新接收可恢复被手动移走的归档原图',async()=>{
 test('管理鉴权、路径限制、下载内容类型和删除只作用于指定归档',async()=>{
  const f=fixture();try{
   const item=(await f.save({name:'网页.html',data:stream('<html/>')})).item,routes=new Map();let denied=false
-  f.lib.register({route:(path,fn)=>routes.set(path,fn),ctx:{get:()=>({requestRejection:()=>denied?403:undefined})},config:()=>({}),json:(res,v)=>res.end(JSON.stringify(v)),protect:fn=>async(req,res)=>{if(denied)throw new Error('forbidden');if(req.method!=='POST')throw new Error('POST required');return fn(req,res)}})
+  f.lib.register({route:(path,fn)=>routes.set(path,fn),config:()=>({}),json:(res,v)=>res.end(JSON.stringify(v)),protect:fn=>async(req,res)=>{if(denied)throw new Error('forbidden');if(req.method!=='POST')throw new Error('POST required');return fn(req,res)}})
   const call=async(path,body)=>{const headers={};let value;const req=Readable.from(body?[JSON.stringify(body)]:[]);Object.assign(req,{method:body?'POST':'GET',url:'/dsh-qq-bridge/media-storage'+path});await routes.get(req.url.split('?')[0])(req,{setHeader(k,v){headers[k]=v},end(v){value=v}});return{headers,value}}
-  denied=true;await assert.rejects(call(''),/forbidden/);await assert.rejects(call('/remove',{kind:'files',id:item.id}),/forbidden/);denied=false
+  denied=true;await assert.rejects(call('/remove',{kind:'files',id:item.id}),/forbidden/);denied=false
   await assert.rejects(call('/file?kind=files&id=../../etc/passwd'),/无效/)
   const download=await call('/file?kind=files&id='+item.id);assert.equal(download.headers['Content-Type'],'application/octet-stream');assert.ok(download.headers['Content-Disposition'].startsWith('attachment;'));assert.equal(download.value.toString(),'<html/>')
   await call('/remove',{kind:'files',id:item.id});assert.equal(f.lib.view({}).files.items.length,0)

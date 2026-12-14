@@ -1,3 +1,4 @@
+import { withPeer } from '../../../tests/host-peer.mjs'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { mkdtempSync, rmSync, mkdirSync, writeFileSync, readFileSync } from 'node:fs'
@@ -38,8 +39,8 @@ put('fish-memory-config.json', settings)
 mkdirSync(join(home,'fish-memory'), { recursive: true })
 function seed(sid, items = memories) { put('fish-memory/'+sid+'.json', { version:2, purgeEpoch:'', policy: settings.policy, memories:structuredClone(items), deleted:[], traces:[] }) }
 const svc = createSemanticIndex({ home, config:()=>settings.embedding, load:p.loadStore, storeId:p.singleStoreId, input:p.recallInput, getKey:async()=> 'synthetic-key' })
-const ctx = { effect:fn=>fn(), on:()=>()=>{}, interval:()=>()=>{}, get:name=>name==='connection'?{requestRejection:()=>undefined}:name==='agentLoop'?{}:name==='credentials'?{ resolve:async()=>({value:'synthetic-key'}),set:async(ref,key)=>keys.set(ref,key),unset:async ref=>keys.delete(ref) }:null,
-  agents:{ list:()=>agents,get:id=>agents.find(a=>a.session.id===id) },sessions:{list:()=>[]},webServer:{register:({path,handler})=>{routes.set(path,handler);return()=>{}}} }
+const ctx = { effect:fn=>fn(), on:()=>()=>{}, interval:()=>()=>{}, get:name=>name==='agentLoop'?{}:name==='credentials'?{ resolve:async()=>({value:'synthetic-key'}),set:async(ref,key)=>keys.set(ref,key),unset:async ref=>keys.delete(ref) }:null,
+  agents:{ list:()=>agents,get:id=>agents.find(a=>a.session.id===id) },sessions:{list:()=>[]},webServer:{register:({path,handler})=>{routes.set(path,withPeer(handler));return()=>{}}} }
 async function post(path, body) {
   let result
   await routes.get('/dsh-fish-memory'+path)({ method:'POST',url:path,async *[Symbol.asyncIterator](){yield JSON.stringify(body)} },{writeHead(){},end:t=>result=JSON.parse(t)})

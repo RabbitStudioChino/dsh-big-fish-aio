@@ -1,3 +1,4 @@
+import { withPeer } from './host-peer.mjs'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { mkdtempSync, readFileSync, writeFileSync, rmSync } from 'node:fs'
@@ -17,10 +18,10 @@ async function fixture(bindings, memory = { qqOwner: '10001', qqIsolatedGroups: 
   write('fish-memory-config.json', memory)
   const host = await import('../modules/qq/lib/host.js?owner=' + ++serial), routes = new Map(), effects = []
   const start = () => host.apply({
-    get: name => name === 'connection' ? { requestRejection: () => undefined } : null, on: () => () => {}, interval: () => () => {},
+    get: () => undefined, on: () => () => {}, interval: () => () => {},
     agents: { list: () => [] }, sessions: { list: () => [] },
     effect(fn) { const off = fn(); if (off) effects.push(off) },
-    webServer: { register({ path, handler }) { routes.set(path, handler); return () => {} } },
+    webServer: { register({ path, handler }) { routes.set(path, withPeer(handler)); return () => {} } },
   })
   start()
   return { host, start, read, write, async call(action, body) {

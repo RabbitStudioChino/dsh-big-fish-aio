@@ -12,7 +12,7 @@ function fixture() {
   writeFileSync(join(home,'storages/workspace.json'),JSON.stringify({tables:{workspaces:{fish:{path:join(home,'BigFish')}}}}))
   writeFileSync(join(home,'qq-bridge-config.json'),JSON.stringify({工作区:'fish'}))
   let result = { id: null }
-  const ctx = { llm: { async *stream(input) { requests.push(input); yield { type: 'text-delta', text: JSON.stringify(result) } } }, get: () => ({ requestRejection: () => undefined }) }
+  const ctx = { llm: { async *stream(input) { requests.push(input); yield { type: 'text-delta', text: JSON.stringify(result) } } } }
   const agent = { options: { provider: 'fake', model: 'fake' }, session: { snapshotEvents: () => [{ type: 'user/message', data: { source: { kind: 'qq' }, content: [{type:'text',text:'终于考过了'}] } }] } }
   let resolveAgent = () => agent
   ctx.agents = { list: () => [agent] }
@@ -64,10 +64,9 @@ test('语境选择携带上下文、严格候选 ID、共享素材及会话独�
 test('表情管理路由拒绝未授权、路径穿越、超限和无效文件',async()=>{
  const f=fixture();try{
   const routes=new Map();let denied=false
-  f.ctx.get=()=>({requestRejection:()=>denied?403:undefined})
   f.lib.register({route:(path,handler)=>routes.set(path,handler),protect:fn=>async(req,res)=>{if(denied)throw new Error('forbidden');return fn(req,res)},json:(res,value)=>res.end(JSON.stringify(value)),config:()=>({绑定:[{会话:'a'}]})})
   const call=async(path,body)=>{let raw;const req=Readable.from(body===undefined?[]:[JSON.stringify(body)]);Object.assign(req,{method:body===undefined?'GET':'POST',url:'/dsh-qq-bridge/stickers'+path});await routes.get('/dsh-qq-bridge/stickers'+path.split('?')[0])(req,{setHeader(){},end(v){raw=v}});return raw}
-  denied=true;await assert.rejects(call(''),/forbidden/);denied=false
+  denied=true;await assert.rejects(call('/import',{}),/forbidden/);denied=false
   await call('/import',{scope:'foreign',base64:gif.toString('base64')})
   assert.equal(JSON.parse(await call('')).items[0].scope,'foreign')
   await assert.rejects(call('/import',{base64:Buffer.from('<svg/>').toString('base64')}),/只接受/)

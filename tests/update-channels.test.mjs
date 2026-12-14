@@ -1,3 +1,4 @@
+import { withPeer } from './host-peer.mjs'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { mkdtempSync, mkdirSync, readFileSync, writeFileSync, rmSync, existsSync, statSync, truncateSync } from 'node:fs'
@@ -68,9 +69,9 @@ function privateRemote(t, archiveSize = 0) {
 
 function routes(updater, rejection) {
   const handlers = {}
-  const services = { connection: { requestRejection: async () => rejection } }
+  const services = {}
   const ctx = { get: name => services[name], effect: fn => fn(),
-    webServer: { register: route => { handlers[route.path] = route.handler } } }
+    webServer: { register: route => { handlers[route.path] = withPeer(route.handler, () => rejection) } } }
   updater.register(ctx, '/fish')
   const invoke = async (path, { body, method = 'POST', headers = {} } = {}) => {
     const request = Readable.from(body === undefined ? [] : [typeof body === 'string' ? body : JSON.stringify(body)])

@@ -1,3 +1,4 @@
+import { withPeer, hostServices } from './host-peer.mjs'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'node:fs'
@@ -60,13 +61,14 @@ test('整合联调：搭话、记忆、心情、定时提醒与 QQ 出站', asyn
       },
     }
     const ctx = {
+      ...hostServices(home),
       plugin: plugin => plugin.apply(ctx),
       agents: { list: () => [agent], roots: () => [agent], get: id => id === sid ? agent : undefined },
       sessions: { list: () => [agent.session], get: () => agent.session, flush: async () => {} },
       workspaceRegistry: { archivedSessionIds: [], list: () => [{ id: 'fish', path: home }], get: () => ({ id: 'fish', path: home, sessionIds: [sid, 'session-other'] }) },
       llm: { async *stream(input) { modelCalls.push(input); yield { type: 'text-delta', text: JSON.stringify({ moodDelta: 9, dims: { happy: 6 }, reason: '想起你喜欢的茉莉花茶，很开心', confidence: 95 }) } } },
       tools: agent.ctx.tools,
-      webServer: { register: route => { assert.ok(!routes.has(route.path), '路由不冲突：' + route.path); routes.set(route.path, route.handler); return () => routes.delete(route.path) } },
+      webServer: { register: route => { assert.ok(!routes.has(route.path), '路由不冲突：' + route.path); routes.set(route.path, withPeer(route.handler)); return () => routes.delete(route.path) } },
       provide(name, value) { this[name] = value },
       inject(services, callback) {
         if (services.every(name => this[name])) callback(this)
@@ -75,7 +77,7 @@ test('整合联调：搭话、记忆、心情、定时提醒与 QQ 出站', asyn
       on: (name, fn) => listen(hostEvents, name, fn),
       effect: fn => { const off = fn(); if (typeof off === 'function') cleanups.push(off) },
       logger: { info() {}, warn() {} },
-      get(name) { return name === 'connection' ? { requestRejection: () => undefined } : this[name] },
+      get(name) { return this[name] },
     }
     const host = await import('../index.js')
     host.apply(ctx)

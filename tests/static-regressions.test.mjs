@@ -28,19 +28,11 @@ for (const draft of [null, '/synthetic/edited']) {
   })
 }
 
-test('系统没有 ffmpeg 时使用语音环境的 Python 查找 imageio-ffmpeg', async () => {
-  const source = read('modules/qq/lib/host.js')
-  const start = source.indexOf('let ffmpeg缓存 = null')
-  const end = source.indexOf('// ---------- 配置读写', start)
-  assert.ok(start >= 0 && end > start)
-  const commands = []
-  const context = {
-    process: { env: {} },
-    spawn: () => ({ on(event, fn) { if (event === 'close') fn(1) } }),
-    跑命令: async command => { commands.push(command); return { ok: true, 文字: '/synthetic/ffmpeg' } },
-    existsSync: path => path === '/synthetic/ffmpeg',
+test('QQ 语音不再安装或调用本地转写工具', () => {
+  const files = JSON.parse(read('package.json')).files
+  assert.ok(files.includes('modules/qq/lib/voice.mjs'))
+  assert.ok(!files.includes('modules/qq/tools/asr_cli.py'))
+  for (const name of ['host.js', 'client.js', 'voice.mjs']) {
+    assert.doesNotMatch(read('modules/qq/lib/' + name), /imageio_ffmpeg|sherpa-onnx|asr-install|asr-status|转写命令|qq-bridge-asr/)
   }
-  vm.runInNewContext(source.slice(start, end), context)
-  assert.equal(await context.找ffmpeg('/synthetic/python'), '/synthetic/ffmpeg')
-  assert.match(commands[0], /^"\/synthetic\/python" -c /)
 })

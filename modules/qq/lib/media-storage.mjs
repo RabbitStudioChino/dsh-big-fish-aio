@@ -103,11 +103,10 @@ export function createMediaStorage({ home, workspace = createWorkspaceBinding({ 
       return kind
     }
   }
-  const register = ({route,protect,json,config,ctx}) => {
-    const authorize = req => { const connection = ctx.get?.('connection'); if (!connection?.requestRejection || connection.requestRejection(req)) throw new Error('management_forbidden') }
-    route('/dsh-qq-bridge/media-storage',async(req,res) => { authorize(req); if(req.method!=='GET') throw new Error('请使用 GET'); json(res,{ok:true,...view(config())}) })
+  const register = ({route,protect,json,config}) => {
+    route('/dsh-qq-bridge/media-storage',async(req,res) => { if(req.method!=='GET') throw new Error('请使用 GET'); json(res,{ok:true,...view(config())}) })
     route('/dsh-qq-bridge/media-storage/file',async(req,res) => {
-      authorize(req); if(req.method!=='GET') throw new Error('请使用 GET')
+      if(req.method!=='GET') throw new Error('请使用 GET')
       const params = new URL(req.url,'http://localhost').searchParams, kind = params.get('kind')
       const {item,path} = locate(kind,params.get('id'),params.get('workspace'))
       res.setHeader('X-Content-Type-Options','nosniff'); res.setHeader('Cache-Control','no-store')

@@ -1,3 +1,4 @@
+import { withPeer } from '../../../tests/host-peer.mjs'
 import { recordSource } from '../lib/memory-sources.mjs'
 import test from 'node:test'
 import assert from 'node:assert/strict'
@@ -196,9 +197,8 @@ test('任务恢复、顺序承接、失败重试、写入确认与目标隔离�
   let mode = 'ok', rejectManagement = false
   const agent = { session: { id: 'session-X', requestHeader: () => ({ config: { provider: 'deepseek', model: 'deepseek-chat' } }) } }
   const ctx = { effect(fn) { effects.push(fn()) }, on() { return () => {} }, interval() { return () => {} },
-    get(name) { if (name === 'connection') return { requestRejection: () => rejectManagement ? 403 : undefined } },
     agents: { get: id => id === 'session-X' ? agent : null, list: () => [agent] },
-    webServer: { register: ({ path, handler }) => { routes.set(path, handler); return () => {} } },
+    webServer: { register: ({ path, handler }) => { routes.set(path, withPeer(handler, () => rejectManagement ? 403 : 0)); return () => {} } },
     llm: { async *stream(options) {
       prompts.push(options)
       const p = JSON.parse(options.messages[0].content[0].text)

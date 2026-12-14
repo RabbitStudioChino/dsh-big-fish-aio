@@ -71,7 +71,7 @@ window.__ModuleLoader__.load({
       return s.length <= 8 ? s : s.slice(-8)
     }
 
-    const 页签们 = ['连接', '绑定', '消息策略', '群聊频率', '角色设定', 'QQ 账号', 'QQ 空间', '表情包', '语音转写', '语音发送', '图片与文件', '聊天记录']
+    const 页签们 = ['连接', '绑定', '消息策略', '群聊频率', '角色设定', 'QQ 账号', 'QQ 空间', '表情包', 'QQ 语音', '图片与文件', '聊天记录']
 
     function QQAccountState() {
       const [state, setState] = React.useState(null)
@@ -163,8 +163,8 @@ window.__ModuleLoader__.load({
       const [localPage, setLocalPage] = React.useState('连接')
       const 页 = page ?? localPage
       const 设页 = onPageChange ?? setLocalPage
-      const [asr, 设asr] = React.useState(null)
-      const [asr忙, 设asr忙] = React.useState(false)
+      const [语音密钥, 设语音密钥] = React.useState('')
+      const [密钥忙, 设密钥忙] = React.useState(false)
       const [群规则行, 设群规则行] = React.useState(null) // 哪一行展开了群规则
       const [人设忙, 设人设忙] = React.useState(false)
       const [人设说, 设人设说] = React.useState('')
@@ -228,7 +228,6 @@ window.__ModuleLoader__.load({
 
       React.useEffect(() => {
         拉()
-        get('/asr-status').then((r) => r && 设asr(r)).catch(() => {})
       }, [])
       React.useEffect(() => {
         let stopped = false
@@ -241,14 +240,6 @@ window.__ModuleLoader__.load({
         const timer = setInterval(poll, 2000)
         return () => { stopped = true; clearInterval(timer) }
       }, [])
-      // 装依赖的时候每 2 秒看一眼进度（装完就停）
-      React.useEffect(() => {
-        if (!asr || !asr.进行中) return undefined
-        const t = setInterval(() => {
-          get('/asr-status').then((r) => { if (r) 设asr(r) }).catch(() => {})
-        }, 2000)
-        return () => clearInterval(t)
-      }, [asr && asr.进行中])
 
       const 拉 = async () => {
         const s = await get('/state')
@@ -433,25 +424,14 @@ window.__ModuleLoader__.load({
         guard.current = { dirty: 脏, save: () => saveRef.current?.() }
         return () => { if (guard) guard.current = { dirty: false, save: null } }
       }, [脏, guard])
-      const 装语音 = async () => {
-        设asr忙(true)
-        const r = await post('/asr-install', {})
-        告知((r && r.说) || '任务已启动', { tone: 'success' })
-        设asr忙(false)
-        const s2 = await get('/asr-status')
-        if (s2) 设asr(s2)
-      }
-      const 填语音命令 = async () => {
-        const r = await get('/asr-status')
-        if (r) 设asr(r)
-        if (r && r.就绪 && r.命令) {
-          改('语音转写', true)
-          改('转写命令', r.命令)
-          告知(String(配置.语音模型目录 || '').trim()
-            ? '命令已填写，输入完成后失焦自动保存'
-            : '请填写语音模型目录后重新生成命令')
-        } else if (r && !r.就绪) 告知('请先安装语音依赖')
-        else 告知('无法读取状态')
+      const 保存语音密钥 = async () => {
+        设密钥忙(true)
+        const r = await post('/voice-key', { key: 语音密钥.trim() })
+        设密钥忙(false)
+        if (!r?.ok) return 告知(r?.说 || '语音 API Key 保存失败')
+        设态(old => ({ ...old, 语音独立密钥: r.configured }))
+        设语音密钥('')
+        告知(r.configured ? '已保存独立语音 API Key' : '语音已恢复使用 DSH 配置', { tone: 'success' })
       }
 
       const 试一句 = async () => {
@@ -1000,77 +980,27 @@ window.__ModuleLoader__.load({
           h('div', { style: S.dim }, '含空格的路径需使用尖括号：[报告](<D:\\我的 文档\\报告.docx>)。网页链接不作为文件处理。'),
         ),
         h('div', { className: 'qq-voice-card', style: S.card },
-          h('div', { style: { ...S.h, margin: '0 0 18px' } }, '语音转写'),
-          行('转写语音（DSH → QQ）', 勾(配置.语音转写, (v) => 改('语音转写', v)), '使用指定命令转写语音，禁用时保留语音标记。'),
-          // —— 一键装依赖 ——
-          h('div', { className: 'fish-form-row qq-voice-env', style: { ...S.row, alignItems: 'flex-start' } },
-            h('div', { className: 'fish-form-label', style: S.lab }, '语音识别环境'),
-            h('div', { className: 'fish-control', style: S.ctl },
-              h('div', { className: 'qq-voice-actions' },
-                按钮(asr忙 ? '…' : (asr && asr.就绪 ? '重新安装' : '安装语音依赖'), 装语音, !(asr && asr.就绪), asr忙 || Boolean(asr && asr.进行中)),
-                按钮('生成转写命令', 填语音命令, false, false)),
-              h('div', { style: S.hint },
-                asr && asr.就绪 && asr.模型就绪
-                  ? '环境与模型已就绪：' + String(asr.python || '')
-                  : asr && asr.就绪
-                    ? '环境已就绪，模型未下载完成，可重新安装以继续下载。'
-                  : '安装独立环境及 sherpa-onnx、numpy 和语音模型。'),
-              // 进度
-              asr && asr.步骤 && asr.步骤.length
-                ? h('div', { style: { marginTop: 8 } },
-                  ...asr.步骤.map((x, i) => h('div', { key: i, style: { fontSize: 'var(--fish-small)' } },
-                    (x.态 === '完成' ? '' : x.态 === '失败' ? '失败：' : '⋯ ') + x.名 + (x.附 ? '（' + x.附 + '）' : ''))))
-                : null,
-              // —— 下载进度条（模型 230MB，得让人看见下了多少）——
-              asr && asr.下载
-                ? h('div', { style: { marginTop: 8 } },
-                  h('div', { style: { height: 8, borderRadius: 6, background: 'var(--fish-line)', overflow: 'hidden' } },
-                    h('div', {
-                      style: {
-                        height: '100%', width: String(asr.下载.百分比 || 0) + '%',
-                        background: 'var(--dsw-alias-state-business-primary)', transition: 'width .4s',
-                      },
-                    })),
-                  h('div', { style: { ...S.dim, marginTop: 4 } },
-                    (asr.下载.文件 ? '正在下载 ' + asr.下载.文件 + '：' : '')
-                    + '已下载 ' + Math.round((asr.下载.已收 || 0) / 1048576) + 'MB'
-                    + (asr.下载.总 ? ' / ' + Math.round(asr.下载.总 / 1048576) + 'MB' : '')
-                    + '（' + String(asr.下载.百分比 || 0) + '%）'
-                    + (asr.下载.速度KB ? '　约 ' + (asr.下载.速度KB > 1024 ? (asr.下载.速度KB / 1024).toFixed(1) + 'MB/s' : asr.下载.速度KB + 'KB/s') : '')))
-                : null,
-              asr && asr.进行中 ? h('div', { style: { ...S.dim, marginTop: 4 } }, '正在安装，已用时 ' + String(asr.用时秒 || 0) + ' 秒（每 2 秒刷新一次）') : null,
-              asr && asr.失败 ? h('div', { style: { color: 'var(--fish-danger)', fontSize: 'var(--fish-small)', marginTop: 4 } }, '失败：' + asr.失败) : null,
-              asr && asr.日志
-                ? h('div', { style: { marginTop: 8 } },
-                  h('div', { style: S.dim }, '安装日志'),
-                  h('div', { style: { ...S.日志行, maxHeight: 160, overflowY: 'auto', whiteSpace: 'pre-wrap', marginTop: 4 } }, String(asr.日志)))
-                : null)),
-          行('转写命令', h('input', {'aria-label': '转写命令',
-            style: S.wide,
-            placeholder: 'python D:\\asr_cli.py "{file}"',
-            value: String(配置.转写命令 || ''),
-            onChange: (e) => 改('转写命令', e.target.value),
-          }), '命令须包含 {file}，向 stdout 输出转写文本；非零退出码视为失败。'),
-          行('语音模型目录', h('input', {'aria-label': '语音模型目录',
-            style: S.wide,
-            placeholder: '安装依赖后自动填写',
-            value: String(配置.语音模型目录 || ''),
-            onChange: (e) => 改('语音模型目录', e.target.value),
-          }), '安装时自动下载模型并填写目录；使用自备模型时可手动修改。'),
-          行('超时（秒）', h('input', {'aria-label': '转写超时秒',  type: 'number', min: 5, max: 600, style: S.small, value: String(配置.转写超时秒 ?? 60), onChange: (e) => 改('转写超时秒', Number(e.target.value)) }), '超时后终止命令，默认 60 秒。'),
+          h('h2', null, 'QQ 语音'),
+          行('语音识别（QQ → DSH）', 勾(配置.语音识别, v => 改('语音识别', v)), '将收到的语音交给 DeepSeek 识别。单条最长 120 秒、最大 8 MiB，需 QQ 后端支持 WAV 转码。'),
+          行('语音合成（DSH → QQ）', 勾(配置.语音合成, v => 改('语音合成', v)), '将回复正文合成为一条 QQ 语音。合成失败或群消息包含 @ 时发送文字，图片和文件照常发送。'),
+          行('合成音色', h('select', { style: S.input, value: 配置.语音音色 || 'stella', onChange: e => 改('语音音色', e.target.value) },
+            h('option', { value: 'stella' }, '海星 · 女声'), h('option', { value: 'tide' }, '暗潮 · 男声'))),
+          行('DeepSeek API Key', h('div', { className: 'qq-voice-actions' },
+            h('input', { 'aria-label': 'DeepSeek API Key', type: 'password', autoComplete: 'new-password', spellCheck: false,
+              style: { ...S.input, flex: '1 1 220px' }, value: 语音密钥, maxLength: 512, disabled: 密钥忙,
+              placeholder: 态.语音独立密钥 ? '已配置独立密钥，输入新密钥可替换' : '留空使用 DSH 配置',
+              onChange: e => 设语音密钥(e.target.value) }),
+            按钮(语音密钥.trim() || !态.语音独立密钥 ? '保存密钥' : '恢复 DSH 配置', 保存语音密钥, !!语音密钥.trim(), 密钥忙 || (!语音密钥.trim() && !态.语音独立密钥))),
+          '识别和合成共用此密钥，单独保存在 DSH 凭据服务中。'),
           h('div', { className: 'qq-voice-cost' },
-            h('p', { className: 'qq-voice-cost-intro' }, '语音转写的本地性能开销如下'),
+            h('p', { className: 'qq-voice-cost-intro' }, 'DeepSeek 语音费用计价标准'),
             h('table', { className: 'qq-voice-cost-table' },
-              h('thead', null, h('tr', null, h('th', { scope: 'col' }, '项目'), h('th', { scope: 'col' }, '预计开销'))),
+              h('thead', null, h('tr', null, h('th', { scope: 'col' }, '项目'), h('th', { scope: 'col' }, '计费标准'))),
               h('tbody', null, ...[
-                ['CPU', '当前默认使用 4 个推理线程，转写期间短暂占用 CPU'],
-                ['内存', '每次识别进程可先预留约 0.5～1.5GB'],
-                ['本地处理延迟', '可先按每条约 1～5 秒预留，另加下载及格式转换时间'],
-                ['磁盘', '模型约 230MB，连同 Python 环境和依赖建议预留 1～2GB'],
-                ['API 费用', '本地识别不产生 API 费用；转写文字交给 DeepSeek 后，对话用量照常计算'],
-              ].map(([项目, 开销]) => h('tr', { key: 项目 }, h('th', { scope: 'row' }, 项目), h('td', null, 开销))))),
-            h('p', { className: 'qq-voice-cost-note' },
-              '每条语音独立启动 Python 并加载模型，完成后退出。连续语音将增加加载开销和消息处理等待。')),
+                ['语音合成', '每 10,000 个计费字符 1.5 元，原价 3 元。汉字计 2 个字符，其他字符计 1 个。'],
+                ['语音识别', '每小时音频 0.39 元，原价 0.78 元。每条语音按秒计费，不足 1 秒的部分按 1 秒计。'],
+              ].map(([name, rate]) => h('tr', { key: name }, h('th', { scope: 'row' }, name), h('td', null, rate))))),
+            h('p', { className: 'qq-voice-cost-note' }, '「吃大米饭」按限时五折价估算语音费用并计入总支出，实际费用以 DeepSeek 账单为准。')),
         ),
       ]
 
@@ -1267,10 +1197,7 @@ window.__ModuleLoader__.load({
           行('发送生成图片（DSH → QQ）', 勾(配置.发图, v => 改('发图', v)), '支持会话回复中的图片附件和 Markdown 图片，发送到该会话绑定的 QQ 聊天；遵守总开关、试运行和消息转发策略。每轮最多 4 张。'),
           行('单张图片上限（MB）', h('input', { 'aria-label': '图上限MB', type: 'number', min: 1, max: 30, style: S.small, value: String(配置.图上限MB ?? 5), onChange: e => 改('图上限MB', Number(e.target.value)) }), '读取会话已有生成图片进行转发；QQ 收图也共用此大小限制。')), 文件接收卡片, 消息卡片[4]),
         '表情包': typeof FishStickers === 'function' ? h(FishStickers, { mode: 'settings', notify: typeof notify === 'function' ? notify : undefined, onOpenFiles: openFileManager }) : h('p', null, '请在大肥鱼整合界面使用表情库'),
-        '语音转写': 分区(消息卡片[5]),
-        '语音发送': 分区(h('div', { className: 'qq-voice-send', style: S.card },
-          h('h2', null, '语音发送'),
-          行('发送语音（QQ → DSH）', 勾(false, () => {}, '发送语音（QQ → DSH）', true), '目前服务暂不可用'))),
+        'QQ 语音': 分区(消息卡片[5]),
         '聊天记录': 历史页,
         '历史导入': 历史页,
       }

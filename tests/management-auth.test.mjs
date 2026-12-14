@@ -4,16 +4,27 @@ import { mkdtempSync, rmSync, readFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { managementRejection } from '../lib/management-auth.mjs'
+import { hostServices } from './host-peer.mjs'
 
-test('管理鉴权缺失、抛错、异步拒绝和未知返回值都不能放行', async () => {
-  const request = { method: 'POST' }
-  for (const ctx of [{}, { get() { throw Error('synthetic secret') } }, { get: () => ({}) },
-    { get: () => ({ requestRejection() { throw Error('synthetic secret') } }) },
-    { get: () => ({ requestRejection: async () => { throw Error('synthetic secret') } }) }]) {
-    assert.equal(await managementRejection(ctx, request), 503)
+test('只接受宿主传入且未失效的 Peer', () => {
+  for (const peer of [undefined, {}, { signal: {} }, { signal: { aborted: 0 } }, { get signal() { throw Error('synthetic secret') } }]) {
+    assert.equal(managementRejection(peer), 503)
   }
-  for (const [value, expected] of [[undefined, 0], [null, 0], [false, 0], [0, 0], [401, 401], [403, 403], [500, 503], ['allow', 503]]) {
-    assert.equal(await managementRejection({ get: () => ({ requestRejection: async req => { assert.equal(req, request); return value } }) }, request), expected)
+  const controller = new AbortController()
+  assert.equal(managementRejection({ signal: controller.signal }), 403)
+  assert.equal(managementRejection({ signal: controller.signal, principal: { kind: 'owner' } }), 0)
+  controller.abort()
+  assert.equal(managementRejection({ signal: controller.signal }), 401)
+})
+
+test('旧版 DSH 即使获得兼容性豁免也必须更新，不能注册任何模块', async t => {
+  const home = mkdtempSync(join(tmpdir(), 'bigfish-version-'))
+  t.after(() => rmSync(home, { recursive: true, force: true }))
+  const { apply } = await import('../index.js')
+  for (const version of ['invalid', '0.2.9', '0.3.0-rc.1', '0.3.0-rc.2']) {
+    const services = hostServices(home, version)
+    if (version === '0.3.0-rc.2') services.connection = {}
+    assert.throws(() => apply({ get: name => services[name] }), /DSH 0\.3\.0-rc\.2.*更新到最新版/)
   }
 })
 
@@ -29,25 +40,29 @@ test('四模块的管理读写在鉴权不可用时返回 503，且不读取请�
     ['speak', 'host.js', '/dsh-speak-up', '/state', '/save'],
   ]) {
     const routes = new Map(), cleanups = []
-    let connection
     const ctx = {
-      get: name => name === 'connection' ? connection : undefined,
+      get: () => undefined,
       effect(fn) { const cleanup = fn(); if (typeof cleanup === 'function') cleanups.push(cleanup) },
       on: () => () => {}, interval: () => () => {},
-      webServer: { register(route) { routes.set(route.path, route.handler); return () => {} } },
+      webServer: { register(route) { routes.set(route.path, route); return () => {} } },
       agents: { list: () => [], roots: () => [] }, sessions: { list: () => [] },
     }
     const plugin = await import(`../modules/${module}/lib/${entry}`)
     plugin.apply(ctx)
     try {
-      for (connection of [undefined, {}, { requestRejection() { throw Error('synthetic secret') } }, { requestRejection: async () => { throw Error('synthetic secret') } }]) {
-        for (const path of [read, write]) {
+      if (module === 'qq') {
+        assert.deepEqual([...routes.values()].filter(r => r.auth === 'anonymous').map(r => r.path).sort(), [prefix + '/notice', prefix + '/receive'])
+      }
+      const extra = module === 'qq' ? ['/stickers', '/stickers/file', '/media-storage', '/media-storage/file', '/space'] : []
+      for (const peer of [undefined, {}, { get signal() { throw Error('synthetic secret') } }]) {
+        for (const path of [read, write, ...extra]) {
           let status, body, consumed = false
           const response = { set statusCode(value) { status = value }, setHeader() {}, writeHead(value) { status = value }, end(value) { body = String(value) } }
-          const handler = routes.get(prefix + path)
+          const { handler, auth } = routes.get(prefix + path)
+          assert.equal(auth, 'required')
           assert.ok(handler, module + path)
-          await handler({ method: path === read ? 'GET' : 'POST', url: prefix + path, headers: {},
-            async *[Symbol.asyncIterator]() { consumed = true; yield '{"enabled":true}' } }, response)
+          await handler({ method: path === write || path === '/space' ? 'POST' : 'GET', url: prefix + path, headers: {}, peer: { signal: { aborted: false }, principal: { kind: 'owner' } },
+            async *[Symbol.asyncIterator]() { consumed = true; yield '{"enabled":true}' } }, response, peer)
           assert.equal(status, 503, module + path)
           assert.equal(consumed, false, module + path)
           assert.equal(body.includes('synthetic secret'), false)

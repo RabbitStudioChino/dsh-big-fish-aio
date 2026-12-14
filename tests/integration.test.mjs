@@ -1,3 +1,4 @@
+import { withPeer, hostServices } from './host-peer.mjs'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync, mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'node:fs'
@@ -124,7 +125,7 @@ test('统一更新拒绝错误包、无效版本、未鉴权和跨站请求；�
     const handlers = {}, installed = []
     let rejection, managerResult = { applied: true }
     const manager = { installBundle: async spec => { installed.push(spec); return managerResult } }
-    const ctx = { pluginManager: manager, get: name => name === 'pluginManager' ? manager : { requestRejection: () => rejection }, effect: fn => fn(), webServer: { register: o => { handlers[o.path] = o.handler } } }
+    const ctx = { pluginManager: manager, get: name => name === 'pluginManager' ? manager : undefined, effect: fn => fn(), webServer: { register: o => { handlers[o.path] = withPeer(o.handler, () => rejection) } } }
     updater.register(ctx, '/dsh-big-fish-aio')
     const call = async (path, req = {}) => {
       let code, result
@@ -163,8 +164,9 @@ test('Host 统一加载四个子插件并注册整合包更新路由', async () 
   try {
     process.env.DSH_HOME = home
     const host = await import('../index.js')
+    const services = hostServices(home)
     const plugins = [], routes = []
-    host.apply({ provide() {}, on() {}, interval() {}, plugin: p => plugins.push(p.name), effect: fn => fn(), webServer: { register: route => routes.push(route.path) } })
+    host.apply({ get: name => services[name], provide() {}, on() {}, interval() {}, plugin: p => plugins.push(p.name), effect: fn => fn(), webServer: { register: route => routes.push(route.path) } })
     assert.deepEqual(plugins, ['memory', 'qq-bridge', 'feiyu-mood', 'speak-up'])
     const scheduleRoutes = ['/invoke/schedule/list_sessions', '/invoke/schedule/create', '/invoke/schedule/disable', '/invoke/schedule/remove', '/scheduled-messages', '/scheduled-messages/create', '/scheduled-messages/enabled', '/scheduled-messages/remove'].map(path => '/dsh-big-fish-aio/open-platform' + path)
     assert.deepEqual(routes.filter(path => !path.includes('/bigfish/exec-')), [...bigfishImages.map(bigfishImageUrl), '/dsh-big-fish-aio/bigfish/welcome.png', '/dsh-big-fish-aio/bigfish/update.png', ...Object.values(reportBackgrounds).flat().map(reportBackgroundUrl), '/dsh-big-fish-aio/open-platform/catalog', '/dsh-big-fish-aio/open-platform/openapi.json', '/dsh-big-fish-aio/open-platform/connect', '/dsh-big-fish-aio/open-platform/apis', '/dsh-big-fish-aio/open-platform/remove', '/dsh-big-fish-aio/open-platform/invoke/dsh_account/balance', '/dsh-big-fish-aio/open-platform/invoke/skills/list_capabilities', ...scheduleRoutes, '/dsh-big-fish-aio/version', '/dsh-big-fish-aio/update', '/dsh-big-fish-aio/install', '/dsh-big-fish-aio/beta', '/dsh-big-fish-aio/channel', '/dsh-big-fish-aio/github-proxy', '/dsh-big-fish-aio/install-status', '/dsh-big-fish-aio/releases', '/dsh-big-fish-aio/changelog', '/dsh-big-fish-aio/reminder'])

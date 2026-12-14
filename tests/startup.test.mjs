@@ -1,3 +1,4 @@
+import { withPeer } from './host-peer.mjs'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { mkdtempSync, readFileSync, writeFileSync, rmSync } from 'node:fs'
@@ -26,9 +27,9 @@ async function fixture(patch = {}) {
   const ctx = {
     agents: { get: id => agents.get(id), list: () => [...agents.values()] }, sessions: { list: () => [] }, workspaceRegistry: { archivedSessionIds: [] },
     llm: { listProviders: () => [{ id: 'fixture' }], stream() { throw Error('启动检查不得调用模型') } },
-    get(name) { return name === 'connection' ? { requestRejection: () => api.managementDenied ? 403 : undefined } : this[name] },
+    get(name) { return this[name] },
     effect(fn) { const off = fn(); if (off) effects.push(off) }, on: () => () => {}, interval: () => () => {},
-    webServer: { register({ path, handler }) { routes.set(path, handler); return () => {} } }, logger: { info() {} },
+    webServer: { register({ path, handler }) { routes.set(path, withPeer(handler, () => api.managementDenied ? 403 : 0)); return () => {} } }, logger: { info() {} },
   }
   const host = await import('../modules/qq/lib/host.js?startup=' + ++serial), bridge = host.apply(ctx)
   const call = async (action, body = {}) => {

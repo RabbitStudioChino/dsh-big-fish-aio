@@ -1,3 +1,4 @@
+import { withPeer } from './host-peer.mjs'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { mkdtempSync, mkdirSync, writeFileSync, rmSync, readFileSync } from 'node:fs'
@@ -23,7 +24,7 @@ function fixture(t) {
 }
 function routes(updater, rejection) {
   const handlers = {}
-  updater.register({ get: () => ({ requestRejection: () => rejection }), effect: fn => fn(), webServer: { register: route => { handlers[route.path] = route.handler } } }, '/fish')
+  updater.register({ effect: fn => fn(), webServer: { register: route => { handlers[route.path] = withPeer(route.handler, () => rejection) } } }, '/fish')
   return async (action, body) => {
     const req = Readable.from(body ? [JSON.stringify(body)] : [])
     Object.assign(req, { method: body ? 'POST' : 'GET', url: '/fish/' + action, headers: { host: 'localhost', 'content-type': 'application/json' } })

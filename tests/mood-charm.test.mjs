@@ -1,3 +1,4 @@
+import { withPeer } from './host-peer.mjs'
 import test, { after } from 'node:test'
 import assert from 'node:assert/strict'
 import { mkdtempSync, readFileSync, rmSync, readdirSync, mkdirSync, writeFileSync, statSync } from 'node:fs'
@@ -18,8 +19,7 @@ let denied = false
 const ctx = {
   agents: { list: () => [], roots: () => [] }, llm: {}, on: () => () => {}, interval: () => () => {},
   effect(fn) { const off = fn(); if (off) effects.push(off) },
-  webServer: { register(route) { routes.set(route.path, route.handler); return () => {} } },
-  get: () => ({ requestRejection: () => denied ? 403 : undefined }),
+  webServer: { register(route) { routes.set(route.path, withPeer(route.handler, () => denied ? 403 : 0)); return () => {} } },
 }
 apply(ctx)
 after(() => effects.reverse().forEach(off => off()))

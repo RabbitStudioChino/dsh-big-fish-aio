@@ -9,7 +9,7 @@
 //
 // ⚠ 安全默认：总开关 = false、试运行 = true —— 不手动打开，一句都不会真的发到 QQ。
 
-import { readFileSync, writeFileSync, mkdirSync, existsSync, createWriteStream, renameSync, readdirSync, statSync, realpathSync } from 'node:fs'
+import { readFileSync, writeFileSync, mkdirSync, existsSync, readdirSync, statSync, realpathSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join, dirname, basename, isAbsolute } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -34,6 +34,7 @@ import { createRiceThresholds } from '../../../lib/rice-thresholds.mjs'
 import { riceApi } from '../../../lib/rice-api.mjs'
 import { managementRejection } from '../../../lib/management-auth.mjs'
 import { describeFeatures, QQ_FEATURES, STICKER_FEATURES, readRiceFeatures } from '../../../lib/skill-features.mjs'
+import { voiceRequest, saveVoiceKey, hasVoiceKey, readVoiceUsage } from './voice.mjs'
 import { readEmbeddingUsage, ragUsage, emptyRagUsage } from '../../memory/lib/embedding-usage.mjs'
 
 export const name = 'qq-bridge'
@@ -91,11 +92,9 @@ const 默认配置 = {
   //   默认开启，自动触发轮次可转发；关闭后仅转发 QQ 唤醒窗口内的回复。
   //   ⚠ 你自己在 DSH 窗口里打的字**永远**不发 —— 那才是「只回 QQ 唤醒」本来要挡的东西。
   自动触发也发: true,
-  // ⭐ 0.8.0：语音转写（QQ 语音条 → 文字）。插件自己不带模型，只负责把音频交给「你指定的命令」。
-  语音转写: false,
-  转写命令: '', // 模板，里面必须带 {file}；例如：python D:sr.py "{file}"
-  语音模型目录: '', // 语音模型放哪（SenseVoice 的 model.int8.onnx + tokens.txt 所在目录）
-  转写超时秒: 60,
+  语音识别: false,
+  语音合成: false,
+  语音音色: 'stella',
   补投窗口分: 10, // 会话关着期间攒下的消息，超过这么多分钟就不再补投
   // ⭐ 1.5.0：收「通知类事件」（戳一戳这种）。默认关。
   //   为什么默认关：这类事件 OneBot 那边**只能推**（HTTP 上报），拉历史消息是拉不到的 ——
@@ -188,9 +187,6 @@ const 默认配置 = {
   轮询间隔毫秒: 2000,
 }
 
-/** 包根目录（用它读自己包里的东西，比如 tools/asr_cli.py） */
-const PACKAGE_ROOT = join(dirname(fileURLToPath(import.meta.url)), '..')
-
 /** 版本从 package.json 读。 */
 const 版本 = (() => {
   try {
@@ -200,206 +196,6 @@ const 版本 = (() => {
     return '?'
   }
 })()
-
-/** 跑一条外部命令（异步、带超时、拿 stdout）。
- *  ⭐ 语音转写用：插件自己**不带 ASR 模型**，只负责「把音频文件交给用户指定的命令，拿回文字」。
- *  这样本机 whisper / SenseVoice / 云端 API 都能接，插件也不会因为塞模型变成几百 MB。 */
-/**
- * 转写命令里的脚本路径**可能失效** —— 两种常见原因：
- *   ① 仓库/目录改名了（2026-11-02 本机就是这么坏的：dsh-qq-bridge → dsh-qq-link）；
- *   ② 插件升级后装到了新目录（npm 每次装到不同版本的目录里），旧绝对路径还在配置里。
- * 失效时表现是「转写失败：<python 路径>」—— 很难看出是路径问题。
- * 这里做兜底：路径不在就换成本包自带的 tools/asr_cli.py（存在才换）。
- */
-function 修转写脚本(模板) {
-  const 文 = String(模板 || '')
-  if (!文.includes('.py')) return 文
-  const m = /"([^"]+\.py)"|(\S+\.py)/.exec(文)
-  if (!m) return 文
-  const 旧 = m[1] || m[2]
-  try {
-    if (existsSync(旧)) return 文
-  } catch (error) {}
-  const 自备 = join(PACKAGE_ROOT, 'tools', 'asr_cli.py')
-  try {
-    if (!existsSync(自备)) return 文
-  } catch (error) {
-    return 文
-  }
-  return 文.split(旧).join(自备)
-}
-
-function 跑命令(模板, 文件, 超时秒) {
-  return new Promise((resolve) => {
-    const 命令 = String(模板 || '').replace(/\{file\}/g, 文件)
-    let 出 = ''
-    let 错 = ''
-    let 收过 = false
-    const 收 = (v) => { if (收过) return; 收过 = true; resolve(v) }
-    let 子 = null
-    try {
-      子 = spawn(命令, {
-        shell: true, windowsHide: true,
-        env: { ...process.env, PYTHONUTF8: '1', PYTHONIOENCODING: 'utf-8' },
-      })
-    } catch (error) {
-      return 收({ ok: false, 错: String((error && error.message) || error) })
-    }
-    const 定时 = setTimeout(() => {
-      try { 子.kill() } catch (error) {}
-      收({ ok: false, 错: '超时（' + 超时秒 + ' 秒）' })
-    }, Math.max(5, Number(超时秒) || 60) * 1000)
-    子.stdout.on('data', (c) => { 出 += c })
-    子.stderr.on('data', (c) => { 错 += c })
-    子.on('error', (error) => { clearTimeout(定时); 收({ ok: false, 错: String((error && error.message) || error) }) })
-    子.on('close', (码) => {
-      clearTimeout(定时)
-      收({ ok: 码 === 0, 文字: 出.trim(), 错: (错.trim() || ('退出码 ' + 码)) })
-    })
-  })
-}
-
-/** 把「语音段」里的东西落成本地文件（QQ 给的有三种形态：http 链接 / base64:// / 本地文件名）
- *  ⚠️ 2026-10-25 修：以前直接把 `file` 丢给转写命令 —— 那个值经常是
- *     `https://multimedia.nt.qq.com.cn/download?appid=...` 这种**网络地址**，
- *     命令当然找不到文件，就报「找不到音频文件」。现在先下载/解码到本地再交给它。 */
-async function 语音落文件(段, 拉任意, 家目录, 名) {
-  const d = (段 && 段.data) || {}
-  const 原 = String(d.file || d.url || '')
-  const 直链 = String(d.url || '') || (/^https?:/i.test(原) ? 原 : '')
-  const 落盘 = (字节, 扩展) => {
-    try {
-      const 目录 = join(家目录, 'audio')
-      mkdirSync(目录, { recursive: true })
-      const 文件 = join(目录, String(名).replace(/[^a-zA-Z0-9_-]/g, '') + '.' + 扩展)
-      writeFileSync(文件, 字节)
-      return 文件
-    } catch (error) { return '' }
-  }
-  const 从地址取扩展 = (u) => {
-    const m = /\.([a-z0-9]{2,5})(?:\?|$)/i.exec(String(u || ''))
-    const e = m ? m[1].toLowerCase() : ''
-    return ['wav', 'mp3', 'amr', 'silk', 'ogg', 'm4a', 'flac'].includes(e) ? e : 'amr'
-  }
-  // ① 先问后端：get_record 能直接给 wav（它自己会解 silk）—— 这是最省事的一条路
-  if (原) {
-    try {
-      const r = await 拉任意('get_record', { file: 原, out_format: 'wav' })
-      if (r) {
-        const 本地 = r.file || r.path
-        if (本地 && existsSync(String(本地))) return String(本地)
-        if (r.base64) {
-          try {
-            const f = 落盘(Buffer.from(String(r.base64).replace(/^data:[^,]*,/, ''), 'base64'), 'wav')
-            if (f) return f
-          } catch (error) {}
-        }
-      }
-    } catch (error) {}
-  }
-  // ② 网络地址 → 下载
-  const 拿地址 = 直链 || (/^https?:/i.test(原) ? 原 : '')
-  if (拿地址) {
-    try {
-      const r = await fetch(拿地址)
-      if (r && r.ok) {
-        const 字节 = Buffer.from(await r.arrayBuffer())
-        const f = 落盘(字节, 从地址取扩展(拿地址))
-        if (f) return f
-      }
-    } catch (error) {}
-  }
-  // ③ base64:// 或本来就是本地文件
-  if (原.startsWith('base64://')) {
-    try {
-      const f = 落盘(Buffer.from(原.slice('base64://'.length), 'base64'), 'amr')
-      if (f) return f
-    } catch (error) {}
-  }
-  if (原 && existsSync(原)) return 原
-  return ''
-}
-
-/** 不是 wav 就转成 16k 单声道 wav（用 ffmpeg；找不到就原样交给命令，让命令自己想办法） */
-async function 转成wav(路径, ffmpeg, 家目录, 名) {
-  if (!路径 || /\.wav$/i.test(路径)) return 路径
-  if (!ffmpeg) return 路径
-  try {
-    const 目录 = join(家目录, 'audio')
-    mkdirSync(目录, { recursive: true })
-    const 出 = join(目录, String(名).replace(/[^a-zA-Z0-9_-]/g, '') + '.wav')
-    const 结果 = await new Promise((resolve) => {
-      let 子 = null
-      try {
-        子 = spawn(ffmpeg, ['-y', '-i', 路径, '-ar', '16000', '-ac', '1', 出], { windowsHide: true })
-      } catch (error) { return resolve(false) }
-      子.on('error', () => resolve(false))
-      子.on('close', (码) => resolve(码 === 0 && existsSync(出)))
-    })
-    return 结果 ? 出 : 路径
-  } catch (error) { return 路径 }
-}
-
-/** 一条 QQ 语音 → 文字。插件只做三件事：拿到音频 → 交给命令 → 拿回文字。
- *  ⚠️ 没配命令、或者没开开关，就退化成 `[语音]` 三个字（跟以前一样）。 */
-async function 转写语音(段, 拉任意, 配置, 选项 = {}) {
-  const 模板 = String((配置 && 配置.转写命令) || '')
-  if (!配置 || !配置.语音转写 || !模板.includes('{file}')) return '[语音]'
-  const 家目录 = 选项.家目录 || ''
-  const 名 = 'qq-voice-' + (选项.消息id || Date.now())
-  const 本地 = await 语音落文件(段, 拉任意, 家目录, 名)
-  if (!本地) return '[语音（没下到音频）]'
-  const 就绪 = await 转成wav(本地, 选项.ffmpeg || '', 家目录, 名)
-  // ⭐ 1.5.2：命令里的脚本路径失效就自动换成本包自带的那份（并写回配置，下次不用再修）
-  let 实际模板 = 模板
-  try {
-    const 修好 = 修转写脚本(模板)
-    if (修好 !== 模板) {
-      实际模板 = 修好
-      try {
-        const 现 = 读配置()
-        if (String(现.转写命令 || '') === 模板) {
-          现.转写命令 = 修好
-          写配置(现)
-        }
-      } catch (error) {}
-    }
-  } catch (error) {}
-  const 结果 = await 跑命令(实际模板, 就绪, 配置.转写超时秒)
-  if (结果.ok && 结果.文字) return '（语音）' + 结果.文字
-  const 错文 = String(结果.错 || '没输出')
-  if (/can't open file|No such file/i.test(错文)) {
-    return '[语音（转写失败：转写命令里的脚本找不到 —— 在插件页把「转写命令」重新填一下，或点一次「装语音依赖」）]'
-  }
-  return '[语音（转写失败：' + 错文.slice(0, 60) + '）]'
-}
-
-/** 找 ffmpeg：环境变量 → PATH → 装依赖时随手装的那份 imageio-ffmpeg。
- *  语音要转成 wav 才能喂给识别命令，没有 ffmpeg 就只能把原始文件交出去。 */
-let ffmpeg缓存 = null
-async function 找ffmpeg(ASRpython) {
-  if (ffmpeg缓存 !== null) return ffmpeg缓存
-  const 试 = async (命令, 参数) => {
-    try {
-      const 码 = await new Promise((resolve) => {
-        let 子 = null
-        try { 子 = spawn(命令, 参数, { windowsHide: true }) } catch (error) { return resolve(-1) }
-        子.on('error', () => resolve(-1))
-        子.on('close', (c) => resolve(c === null ? -1 : c))
-      })
-      return 码 === 0
-    } catch (error) { return false }
-  }
-  if (process.env.FFMPEG && await 试(process.env.FFMPEG, ['-version'])) return (ffmpeg缓存 = process.env.FFMPEG)
-  if (await 试('ffmpeg', ['-version'])) return (ffmpeg缓存 = 'ffmpeg')
-  // 装依赖时装了 imageio-ffmpeg 的话，它自带一个静态 ffmpeg
-  try {
-    const 脚本 = 'import imageio_ffmpeg,sys;sys.stdout.write(imageio_ffmpeg.get_ffmpeg_exe())'
-    const r = await 跑命令('"' + ASRpython + '" -c "' + 脚本.replace(/"/g, '\\"') + '"', '', 20)
-    if (r && r.ok && r.文字 && existsSync(r.文字)) return (ffmpeg缓存 = r.文字.trim())
-  } catch (error) {}
-  return (ffmpeg缓存 = '')
-}
 
 // ---------- 配置读写 ----------
 
@@ -539,10 +335,9 @@ export function 归一化(原始) {
     只回QQ唤醒: 布(混.只回QQ唤醒, 默认配置.只回QQ唤醒),
     // ⭐ 1.4.4：自动触发的轮次（主动搭话、定时任务）也推到手机
     自动触发也发: 布(混.自动触发也发, 默认配置.自动触发也发),
-    语音转写: 布(混.语音转写, 默认配置.语音转写),
-    转写命令: 字(混.转写命令).slice(0, 400),
-    语音模型目录: 字(混.语音模型目录).slice(0, 400),
-    转写超时秒: 数(混.转写超时秒, 默认配置.转写超时秒, 5, 600),
+    语音识别: 布(混.语音识别, 默认配置.语音识别),
+    语音合成: 布(混.语音合成, 默认配置.语音合成),
+    语音音色: 混.语音音色 === 'tide' ? 'tide' : 'stella',
     补投窗口分: 数(混.补投窗口分, 默认配置.补投窗口分, 1, 240),
     长回复拆段: 布(混.长回复拆段, 默认配置.长回复拆段),
     拆段间隔毫秒: 数(混.拆段间隔毫秒, 默认配置.拆段间隔毫秒, 0, 5000),
@@ -778,7 +573,6 @@ export function readSkillFeatures(sid) {
     当前会话只听点名: binding?.类型 === '群' ? binding.只听点名 ?? !c.群里听所有人 : false,
     当前会话门槛: binding?.类型 === '群' && effectiveGroupRules(binding, c).门槛, 当前会话沙箱: binding?.沙箱环境 === true,
     当前会话独立人设: Boolean(binding?.人设),
-    转写命令已配置: Boolean(c.转写命令),
     已开启空间定时数量: c.空间定时发.filter(item => item.开).length,
     空间定时表: c.空间定时发.map(item => `${item.时}，${item.开 ? '开启' : '关闭'}，可见性 ${item.权}`).join(' / '),
   }
@@ -787,11 +581,6 @@ export function readSkillFeatures(sid) {
     const group = features.find(feature => feature.id === 'qq.group_receive')
     group.effective = false
     group.reason = '当前会话不是群聊'
-  }
-  if (c.语音转写 && !c.转写命令) {
-    const asr = features.find(feature => feature.id === 'qq.asr')
-    asr.effective = false
-    asr.reason = '语音转写工具尚未配置'
   }
   const stickerDefaults = STICKER_DEFAULTS
   try {
@@ -807,10 +596,7 @@ export function readSkillFeatures(sid) {
   } catch {
     features.push({ id: 'rice.unavailable', module: 'rice', title: '鱼粮阈值状态未知', description: '读取失败，请勿推断阈值。', mode: 'unknown', enabled: false, effective: false, reason: '无法读取鱼粮阈值', parameters: [] })
   }
-  return [...features, {
-    id: 'qq.voice_send', module: 'qq', title: 'QQ 语音发送', description: '面板中的语音发送入口目前服务暂不可用。',
-    mode: 'unavailable', enabled: false, effective: false, reason: '目前服务暂不可用', parameters: [],
-  }]
+  return features
 }
 
 function 写配置(配置) {
@@ -1268,8 +1054,8 @@ export function apply(ctx) {
    *
    * 宿主鉴权缺失或报错时返回 503；日志不记录可能含敏感信息的请求 URL。
    */
-  const 只认本人 = (handler) => async (req, res) => {
-    const 拒 = await managementRejection(ctx, req)
+  const 只认本人 = (handler) => async (req, res, peer) => {
+    const 拒 = managementRejection(peer)
     if (拒) {
       记账('管理接口拒绝请求（' + 拒 + '）')
       res.statusCode = 拒
@@ -1474,6 +1260,31 @@ export function apply(ctx) {
     return 表
   }
 
+  const 调用语音 = (配置, 行, options) => {
+    const agent = 找agent(行.会话)
+    const sessionId = agent?.session?.id || agent?.id || 行.会话
+    const key = 配置.工作区 ? 工作区目录名(workspace.directory(配置.工作区)) : 工作区会话表().get(会话键(sessionId))
+    if (!key) throw Error('未找到语音计费工作区')
+    return voiceRequest({ ctx, home: 目录, workspace: key, sessionId, log: 记账, ...options })
+  }
+
+  async function 需要引用(配置, 引用) {
+    if (引用.必引 || 引用.id !== 引用.最新) return true
+    try {
+      const r = await 带超时(配置.NapCat + '/get_group_msg_history', {
+        method: 'POST', headers: 请求头(配置), body: JSON.stringify({ group_id: Number(引用.群号), count: 1 }),
+      }, 2000)
+      const j = await r.json()
+      if (j?.status === 'ok') {
+        const 末条 = String(j.data?.messages?.at(-1)?.message_id ?? '')
+        if (末条 === 引用.id) return false
+        // 新消息可能还没进入下一次轮询，届时它也需要引用。
+        引用.后续 = 末条
+      }
+    } catch { /* 无法确认时保留引用 */ }
+    return true
+  }
+
   /** 把一句正文发到该发的地方（私聊 / 群）；按空行拆段，一段一条连发。⭐ 末尾再加上图片。 */
   async function 发到QQ(配置, 原文字, 图们, 方向 = '', 附加表情 = [], 发送检查 = () => '', 引用 = null) {
     const 发送 = (...args) => {
@@ -1515,11 +1326,23 @@ export function apply(ctx) {
     const 要拆 = 配置.长回复拆段 !== false
     // ⭐ 1.4.3：可选「按句子拆」（默认关）；开了就按标点切，每句一条
     const 用按句 = 要拆 && 配置.按句拆 === true
-    const 段们 = 用按句
-      ? 按句拆(文字).filter((s) => s.length > 0)
-      : (要拆 && 按段拆(文字).length
-        ? 按段拆(文字)
-        : [String(文字 || '').trim()].filter((s) => s.length > 0))
+    const 群目标 = 引用 && 候选[0].类型 === '群' && 引用.群号 === 候选[0].号码 && 引用.端点 === endpointKey(配置)
+    // 同轮多答先按目标分开，再按原来的长回复设置拆段。每个回答只引用一次。
+    const 段们 = [], 引用位置 = new Map()
+    const 各答 = 群目标 ? 文字.split(/^[ \t]*\[回复[:：][ \t]*(-?\d+)[ \t]*\]/m) : [文字]
+    for (let i = 0; i < 各答.length; i += 2) {
+      const 文 = 各答[i].trim()
+      if (!文) continue
+      if (i > 0) {
+        const 目标 = 各答[i - 1]
+        if (!引用.ids.includes(目标)) {
+          记账('已跳过无效引用目标的回答')
+          continue
+        }
+        引用位置.set(段们.length, 目标)
+      }
+      段们.push(...(用按句 ? 按句拆(文) : 要拆 ? 按段拆(文) : [文]))
+    }
     const 发段延迟 = Math.max(0, Math.min(Number(配置.拆段间隔毫秒) || 0, 5000))
     const 最大 = Math.max(1, Math.min(Number(配置.图上限MB) || 5, 30)) * 1024 * 1024
     // ⭐ 图片：base64 或网络地址，QQ 那边直接收，不用访问本机文件
@@ -1622,6 +1445,8 @@ export function apply(ctx) {
       return 出
     }
 
+    if (群目标 && 配置.转群 && !引用位置.has(0) && (段们.length || 图数据.length) &&
+        (引用位置.size || await 需要引用(配置, 引用))) 引用位置.set(0, 引用.id)
     if (JSON.stringify(读配置()) !== 发送前配置) {
       记账('发送准备期间配置或绑定发生变化，本轮取消发送')
       return 出
@@ -1629,6 +1454,24 @@ export function apply(ctx) {
     for (const 行 of 行们) {
       const 要私聊 = 行.类型 !== '群' && 配置.转私聊
       const 要群 = 行.类型 === '群' && 配置.转群
+      // 只合成已通过出站检查的正文。群引用和 @ 需要保留 OneBot 消息段。
+      if ((要私聊 || 要群) && 配置.总开关 && !配置.试运行 && 配置.语音合成 && 段们.length &&
+          !(要群 && (引用位置.size || 文字.includes('@'))) && !发送检查()) {
+        let record
+        try { record = await 调用语音(配置, 行, { text: 文字.trim(), voice: 配置.语音音色 }) }
+        catch { 记账('QQ 语音合成失败，改发文字，请检查 DeepSeek 凭据、文本长度与网络') }
+        if (群目标 && await 需要引用(配置, 引用)) 引用位置.set(0, 引用.id)
+        if (JSON.stringify(读配置()) !== 发送前配置 || 发送检查()) return 出
+        if (record && !引用位置.size) {
+          const body = { [要群 ? 'group_id' : 'user_id']: Number(行.号码), message: [record] }
+          const sent = await 发送(配置.NapCat, 要群 ? 'send_group_msg' : 'send_private_msg', body, 配置)
+          if (sent.数据?.status === 'failed') 记账('QQ 后端拒收语音，改发文字')
+          else {
+            出.push(sent)
+            段们.length = 0
+          }
+        }
+      }
       if (要私聊) {
         for (let i = 0; i < 段们.length; i++) {
           const 体 = 私人消息体(段们[i])
@@ -1644,12 +1487,14 @@ export function apply(ctx) {
       if (要群) {
         // ⭐ 1.1.7：群里发的时候把「@…」拆成真的 at 段（见 拆成消息段）。
         let 成员表 = null
-        if (段们.some((x) => String(x).includes('@'))) {
+        if (!引用位置.size && 段们.some((x) => String(x).includes('@'))) {
           try {
             成员表 = await 拿群成员表(配置, 行.号码)
           } catch (error) {
             成员表 = null
           }
+          if (群目标 && await 需要引用(配置, 引用)) 引用位置.set(0, 引用.id)
+          if (JSON.stringify(读配置()) !== 发送前配置) return 出
         }
         const 认名字 = (名) => {
           if (!成员表) return ''
@@ -1658,14 +1503,18 @@ export function apply(ctx) {
         }
         const 允许全体 = 配置.能艾特全体 === true
         for (let i = 0; i < 段们.length; i++) {
-          const 段们2 = 拆成消息段(段们[i], { 允许全体, 按名字: 认名字 })
-          const 可引用 = i === 0 && 引用?.id && 引用?.群号 === 行.号码 && 引用.端点 === endpointKey(配置)
-          const 体 = { group_id: Number(行.号码), message: 可引用 ? [{ type: 'reply', data: { id: 引用.id } }, ...段们2] : 段们2 }
+          const message = 引用位置.size
+            ? [{ type: 'text', data: { text: 段们[i] } }]
+            : 拆成消息段(段们[i], { 允许全体, 按名字: 认名字 })
+          if (引用位置.has(i)) message.unshift({ type: 'reply', data: { id: 引用位置.get(i) } })
+          const 体 = { group_id: Number(行.号码), message }
           出.push(await 发送(配置.NapCat, 'send_group_msg', 体, 配置))
           if (i < 段们.length - 1) await new Promise((r) => setTimeout(r, 发段延迟))
         }
-        for (const x of 图数据) {
-          出.push({ ...(await 发送(配置.NapCat, 'send_group_msg', { group_id: Number(行.号码), message: [一段图(x)] }, 配置)), media: 'image', source: x.source })
+        for (const [i, x] of 图数据.entries()) {
+          const message = [一段图(x)]
+          if (!段们.length && !i && 引用位置.has(0)) message.unshift({ type: 'reply', data: { id: 引用位置.get(0) } })
+          出.push({ ...(await 发送(配置.NapCat, 'send_group_msg', { group_id: Number(行.号码), message }, 配置)), media: 'image', source: x.source })
           await new Promise((r) => setTimeout(r, 发段延迟))
         }
       }
@@ -2153,7 +2002,7 @@ export function apply(ctx) {
       活着: 清单.some((y) => 会话键(y.id) === 会话键(x.会话)),
     }))
     return {
-      ok: true, 版本, 配置, 配置文件, NapCat状态, 活着的会话: 清单, 日志,
+      ok: true, 版本, 配置, 配置文件, NapCat状态, 语音独立密钥: await hasVoiceKey(ctx).catch(() => false), 活着的会话: 清单, 日志,
       // ⭐ 2026-10-25：私聊 / 群两个方向各自的会话（老字段 目标情况 还留着 = 私聊那份）
       私聊情况: 在清单里(配置.私聊会话),
       群情况: 在清单里(配置.群会话),
@@ -2162,202 +2011,18 @@ export function apply(ctx) {
     }
   }
 
-  // ── 语音转写依赖：一键装（2026-10-25）─────────────────────────────
-  //  她说的对：不能「我替她装就装了」—— 插件页里要有开关 + 一个按钮，点了才装，
-  //  装的时候能看见进度和报错。这里只负责**起进程 + 记日志**，前端轮询看进度。
-  const ASR家 = join(dirname(配置文件), 'qq-bridge-asr')
-  const ASR日志 = join(ASR家, 'install.log')
-  const ASRvenv = join(ASR家, '.venv')
-  const ASRpython = process.platform === 'win32'
-    ? join(ASRvenv, 'Scripts', 'python.exe')
-    : join(ASRvenv, 'bin', 'python')
-  let ASR装 = { 进行中: false, 步骤: [], 开始于: 0, 结束于: 0, 失败: '', 完成: false, 下载: null }
-
-  const ASR写 = (行) => {
-    try {
-      mkdirSync(ASR家, { recursive: true })
-      writeFileSync(ASR日志, '[' + new Date().toLocaleTimeString('zh-CN', { hour12: false }) + '] ' + 行 + String.fromCharCode(10), { flag: 'a' })
-    } catch (error) {}
-  }
-  const ASR读日志 = (行数 = 40) => {
-    try {
-      const 全部 = readFileSync(ASR日志, 'utf8').split(String.fromCharCode(10))
-      return 全部.slice(-行数).join(String.fromCharCode(10)).trim()
-    } catch (error) { return '' }
-  }
-  const ASR就绪 = () => existsSync(ASRpython)
-  // ⭐ 2026-10-25（她说的「别人哪知道模型目录填什么」）：模型由插件自己下、自己放，
-  //   用户不需要知道任何路径。「语音模型目录」那一栏只是**给你看/改**的，不该让人手填。
-  const ASR模型根 = join(ASR家, 'models')
-  const ASR模型名 = 'sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17'
-  const ASR模型目录 = () => join(ASR模型根, ASR模型名)
-  const ASR模型就绪 = () => existsSync(join(ASR模型目录(), 'model.int8.onnx')) && existsSync(join(ASR模型目录(), 'tokens.txt'))
-  // ⚠️ 2026-10-25：官方那个 tar.bz2 有 **999MB** —— 因为把 fp32 模型也打进去了。
-  //    我们只需要 int8 的 model.int8.onnx + tokens.txt（约 230MB + 1MB），
-  //    所以改成**按文件下**（HuggingFace 上单个文件，另配 hf-mirror 兜底）。
-  const ASR文件 = [
-    { 名: 'model.int8.onnx', 约MB: 230 },
-    { 名: 'tokens.txt', 约MB: 1 },
-  ]
-  const ASR文件地址们 = (名) => [
-    'https://huggingface.co/csukuangfj/' + ASR模型名 + '/resolve/main/' + 名,
-    'https://hf-mirror.com/csukuangfj/' + ASR模型名 + '/resolve/main/' + 名,
-  ]
-
-  /** 起一条命令，输出追加进日志；返回 {码} */
-  const ASR跑 = (命令, 参数, 说明) => new Promise((resolve) => {
-    ASR写('▶ ' + 说明 + '：' + 命令 + ' ' + 参数.join(' '))
-    let 子 = null
-    try {
-      子 = spawn(命令, 参数, { cwd: ASR家, windowsHide: true, env: { ...process.env, PYTHONUTF8: '1', PYTHONIOENCODING: 'utf-8' } })
-    } catch (error) {
-      ASR写('✗ 起不来：' + String((error && error.message) || error))
-      return resolve({ 码: -1 })
-    }
-    子.stdout.on('data', (c) => ASR写(String(c).trim().slice(-400)))
-    子.stderr.on('data', (c) => ASR写(String(c).trim().slice(-400)))
-    子.on('error', (e) => { ASR写('✗ ' + String((e && e.message) || e)); resolve({ 码: -1 }) })
-    子.on('close', (码) => resolve({ 码: 码 === null ? -1 : 码 }))
-  })
-
-  async function 装语音依赖() {
-    if (ASR装.进行中) return { ok: false, 说: '正在装，别急' }
-    ASR装 = { 进行中: true, 步骤: [], 开始于: Date.now(), 结束于: 0, 失败: '', 完成: false, 下载: null }
-    const 推 = (名, 态, 附) => {
-      const 已 = ASR装.步骤.find((x) => x.名 === 名)
-      if (已) { 已.态 = 态; if (附) 已.附 = 附 } else ASR装.步骤.push({ 名, 态, 附: 附 || '' })
-    }
-    const 找python = async () => {
-      for (const 候选 of (process.platform === 'win32' ? [['py', ['-3']], ['python', []]] : [['python3', []], ['python', []]])) {
-        const r = await ASR跑(候选[0], [...候选[1], '-V'], '看看有没有 ' + 候选[0])
-        if (r.码 === 0) return 候选
-      }
-      return null
-    }
-    try {
-      mkdirSync(ASR家, { recursive: true })
-      ASR写('== 开始装语音识别依赖 ==')
-      推('找 Python', '进行中')
-      const py = await 找python()
-      if (!py) {
-        推('找 Python', '失败', '没找到 python / py')
-        ASR装.失败 = '这台机器上没找到 Python（装它：https://www.python.org/downloads/）'
-        return
-      }
-      推('找 Python', '完成', py[0])
-      if (!ASR就绪()) {
-        推('建独立环境', '进行中')
-        const r1 = await ASR跑(py[0], [...py[1], '-m', 'venv', ASRvenv], '建 venv')
-        if (r1.码 !== 0) {
-          推('建独立环境', '失败', '退出码 ' + r1.码)
-          ASR装.失败 = '建 venv 失败，看下面日志'
-          return
-        }
-        推('建独立环境', '完成')
-      } else 推('建独立环境', '完成', '已经有了')
-      推('装 sherpa-onnx', '进行中')
-      const r2 = await ASR跑(ASRpython, ['-m', 'pip', 'install', '--no-input', 'sherpa-onnx>=2', 'numpy', 'imageio-ffmpeg'], 'pip install')
-      if (r2.码 !== 0) {
-        推('装 sherpa-onnx', '失败', '退出码 ' + r2.码)
-        ASR装.失败 = '装依赖失败（可能是网速/镜像问题，看日志最后几行）'
-        return
-      }
-      推('装 sherpa-onnx', '完成')
-      推('自检', '进行中')
-      const r3 = await ASR跑(ASRpython, ['-c', 'import sherpa_onnx, numpy, imageio_ffmpeg; print("sherpa_onnx ok")'], '自检 import')
-      if (r3.码 !== 0) {
-        推('自检', '失败')
-        ASR装.失败 = '装完了但 import 不进来，看日志'
-        return
-      }
-      推('自检', '完成')
-      // ④ 语音模型：按文件下（约 230MB + 1MB）—— 有就跳过
-      if (ASR模型就绪()) 推('下载语音模型', '完成', '已经有了')
-      else {
-        mkdirSync(ASR模型目录(), { recursive: true })
-        let 全好 = true
-        for (const f of ASR文件) {
-          const 目标 = join(ASR模型目录(), f.名)
-          if (existsSync(目标)) { ASR写('已有 ' + f.名 + '，跳过'); continue }
-          推('下载 ' + f.名, '进行中', '约 ' + f.约MB + 'MB')
-          let 好 = false
-          for (const 地址 of ASR文件地址们(f.名)) {
-            ASR写('下载 ' + f.名 + ' ← ' + 地址)
-            好 = await (async () => {
-              let 写流 = null
-              try {
-                const r = await fetch(地址, { redirect: 'follow' })
-                if (!r || !r.ok) { ASR写('  ✗ HTTP ' + (r && r.status)); return false }
-                const 总 = Number(r.headers.get('content-length') || 0)
-                写流 = createWriteStream(目标 + '.part')
-                let 收 = 0
-                const 起2 = Date.now()
-                ASR装.下载 = { 文件: f.名, 已收: 0, 总, 百分比: 0, 速度KB: 0 }
-                for await (const 块 of r.body) {
-                  收 += 块.length
-                  if (!写流.write(Buffer.from(块))) await new Promise((res) => 写流.once('drain', res))
-                  const 秒 = Math.max(0.5, (Date.now() - 起2) / 1000)
-                  ASR装.下载 = { 文件: f.名, 已收: 收, 总, 百分比: 总 ? Math.min(100, Math.round((收 / 总) * 100)) : 0, 速度KB: Math.round(收 / 1024 / 秒), 用时秒: Math.round(秒) }
-                  if (收 % (16 * 1024 * 1024) < 块.length) ASR写('  已下 ' + Math.round(收 / 1048576) + 'MB' + (总 ? ' / ' + Math.round(总 / 1048576) + 'MB' : '') + '（' + (ASR装.下载.百分比 || 0) + '%）')
-                }
-                await new Promise((res) => 写流.end(res))
-                写流 = null
-                renameSync(目标 + '.part', 目标)
-                ASR写('  ✓ ' + f.名 + ' 完成（' + Math.round(收 / 1048576) + 'MB）')
-                return true
-              } catch (error) {
-                try { if (写流) 写流.destroy() } catch (error2) {}
-                ASR写('  ✗ ' + String((error && error.message) || error))
-                return false
-              }
-            })()
-            if (好) break
-          }
-          if (!好) { 推('下载 ' + f.名, '失败', '两个源都没成功'); ASR装.失败 = '语音模型没下下来（' + f.名 + '）—— 再点一次会接着下已完成的'; 全好 = false; break }
-          推('下载 ' + f.名, '完成')
-        }
-        if (全好) 推('下载语音模型', ASR模型就绪() ? '完成' : '失败', ASR模型就绪() ? '' : '下完了但文件不对')
-        if (!全好 || !ASR模型就绪()) {
-          if (!ASR装.失败) ASR装.失败 = '语音模型没下完 —— 再点一次「自动装依赖」会接着下（已完成的会跳过）'
-          return
-        }
-      }
-      // ⑤ 把配置里那两栏写好（用户不用知道路径）
-      try {
-        const 现 = 读配置()
-        const 新 = { ...现, 转写命令: ASR命令(ASR模型目录()), 语音模型目录: ASR模型目录() }
-        写配置(新)
-        ASR写('已把「转写命令 / 语音模型目录」写进配置')
-      } catch (error) { ASR写('写配置失败（不影响使用）：' + String((error && error.message) || error)) }
-      ASR装.完成 = true
-      ASR写('== 装完了 ==')
-    } catch (error) {
-      ASR装.失败 = String((error && error.message) || error)
-      ASR写('✗ 意外错误：' + ASR装.失败)
-    } finally {
-      ASR装.进行中 = false
-      ASR装.结束于 = Date.now()
-    }
-  }
-
-  /** 装好的那套要用的命令（前端「一键填好」也用这个） */
-  const ASR命令 = (模型目录) => {
-    const 脚本 = join(PACKAGE_ROOT, 'tools', 'asr_cli.py')
-    const 模 = String(模型目录 == null ? (读配置().语音模型目录 || '') : 模型目录).trim()
-    return '"' + ASRpython + '" "' + 脚本 + '" "{file}"' + (模 ? ' --模型目录 "' + 模 + '"' : '')
-  }
-
   const 路线 = (路径, handler, 选项 = {}) =>
     ctx.effect(() =>
       ctx.webServer.register({
         kind: 'exact',
         path: 路径,
-        handler: async (req, res) => {
+        auth: 选项.公开 ? 'anonymous' : 'required',
+        handler: async (req, res, peer) => {
           try {
             // ⭐ 1.5.0：管理类接口默认只认本人；
             //   `/receive` 是「外面往插件里推消息」的数据口，不走这道门（不然接不进来）
             const 跑 = 选项.公开 ? handler : 只认本人(handler)
-            await 跑(req, res)
+            await 跑(req, res, peer)
           } catch (error) {
             回(res, { ok: false, 说: String((error && error.message) || error) })
           }
@@ -2366,32 +2031,6 @@ export function apply(ctx) {
     )
 
   registerHistoryImport({ ctx, home: 目录, route: 路线, config: 读配置, findAgent: 找agent, headers: 请求头 })
-
-  // ── 语音转写：装依赖 / 看进度 / 一键填命令 ──────────────────────
-  路线(`${路由前缀}/asr-status`, async (req, res) => {
-    return 回(res, {
-      ok: true,
-      就绪: ASR就绪(),
-      模型就绪: ASR模型就绪(),
-      模型目录: ASR模型目录(),
-      进行中: ASR装.进行中,
-      步骤: ASR装.步骤,
-      完成: ASR装.完成,
-      失败: ASR装.失败,
-      下载: ASR装.下载,
-      用时秒: ASR装.开始于 ? Math.round(((ASR装.结束于 || Date.now()) - ASR装.开始于) / 1000) : 0,
-      日志: ASR读日志(40),
-      命令: ASR命令(ASR模型就绪() ? ASR模型目录() : ''),
-      python: ASR就绪() ? ASRpython : '',
-    })
-  })
-
-  路线(`${路由前缀}/asr-install`, async (req, res) => {
-    await 读体(req)
-    记账('点了「装语音识别依赖」—— 后台开始，进度看设置页')
-    void 装语音依赖()          // ⚠ 不等它：装依赖可能几分钟，不能把请求挂住（bili 那边踩过这个坑）
-    return 回(res, { ok: true, 说: '开始装了，进度会显示在下面（可以关掉设置页，装完日志还在）' })
-  })
 
   路线(`${路由前缀}/logs`, async (req, res) => {
     await 读体(req)
@@ -2976,7 +2615,7 @@ export function apply(ctx) {
     return '【' + 头 + '】' + String.fromCharCode(10) + 净 + 尾注
   }
 
-  async function 转入一条(文字, 图们, 消息id, 行, 发送者, 点名, 收消息信号, 已受理, 来源指定 = '', 可信发送者 = null, 文件接收 = null, 引用ids = []) {
+  async function 转入一条(文字, 图们, 消息id, 行, 发送者, 点名, 收消息信号, 已受理, 来源指定 = '', 可信发送者 = null, 文件接收 = null, 引用条目 = []) {
     const 配置 = 读配置()
     // ⭐ 2026-10-25（0.6.0）：传「绑定行」进来 —— 每一行自带类型 / 号码 / 会话 / 称呼
     const 原绑定 = 行 || (配置.绑定 || [])[0] || null
@@ -3019,6 +2658,24 @@ export function apply(ctx) {
       const decision = await account.handleOwnerReply({ session: 这间, messageId: id, text: 文字 })
       if (decision) { 已受理?.(); return { ok: true, 说: decision.message } }
     }
+
+    // 通过合并窗口、回复概率、会话和来源检查后再识别，避免每次轮询重复付费。
+    for (const { mark, data } of 文件接收?.voices || []) {
+      if (收消息信号.aborted || JSON.stringify(读配置()) !== JSON.stringify(配置)) return { ok: false, 说: '语音接收配置已变化' }
+      let result = '[语音]'
+      if (配置.语音识别 && !配置.试运行) {
+        try {
+          const text = await 调用语音(配置, 这条, { data, call: 文件接收.call, signal: 收消息信号 })
+          result = text ? '（语音）' + text : '[语音（未识别到文字）]'
+        } catch {
+          记账('QQ 语音识别失败，请检查后端 WAV 转码、音频长度和 DeepSeek 凭据')
+          result = '[语音（识别失败）]'
+        }
+      }
+      文字 = 文字.replace(mark, () => result)
+    }
+
+    if (文件接收?.voices?.length && JSON.stringify(读配置()) !== JSON.stringify(配置)) return { ok: false, 说: '语音接收配置已变化' }
 
     // ── 收图：限量、限重，失败就跳过，不挡住文字 ──
     const 收下 = []
@@ -3092,7 +2749,7 @@ export function apply(ctx) {
       : ''
     // ⚠ 1.1.1（她定的）：人设**只走系统提示词**，不塞进消息里 —— 塞进来会留在对话历史里堆着，
     //   而且只对 QQ 这半边生效，自己打字时又是另一个样子。挂不上就不带（备人设 里会记一句）。
-    const 文案 = 基础 + 门槛提示 + 块提示 + (这条?.类型 === '群' ? '\n回复本批最新消息时直接回复，不用引用。回应较早话题时，先调用 qq_reply_target，传入该话题对应原消息的 QQ消息ID，再正常回复；不要引用最新消息。' : '')
+    const 文案 = 基础 + 门槛提示 + 块提示 + (这条?.类型 === '群' && 引用条目.length ? '\n只回一条时默认回应最后一条点名消息，无点名则回应末条。要换目标先调用 qq_reply_target。多条需要回应时逐条作答，每个回答另起一行，以[回复:原消息的QQ消息ID]开头，填入实际数字。插件自动引用，不要@。' : '')
 
     let content = [{ type: 'text', text: 文案 }, ...文件结果.content]
     if (收下.length) {
@@ -3125,13 +2782,20 @@ export function apply(ctx) {
       //   （2026-10-21：speak-up 同一个坑已经被用户报成"装了鱼就死了"，这里一并修）
       if (收消息信号?.aborted || !读配置().总开关) return { ok: false, 说: '收消息已停止' }
       const 唤醒 = { 时: Date.now(), 类型: 这条.类型, 点名: Boolean(点名) }
-      if (这条.类型 === '群' && /^-?\d+$/.test(String(消息id))) {
+      if (这条.类型 === '群' && 引用条目.length && /^-?\d+$/.test(String(消息id))) {
         const 键 = 会话键(这间), 端点 = endpointKey(配置)
         const 旧 = 群可引用记录.get(键)
-        const ids = [...new Set([...(旧?.群号 === 这条.号码 && 旧.端点 === 端点 ? 旧.ids : []), ...引用ids.map(String), String(消息id)])].filter(x => /^-?\d+$/.test(x)).slice(-300)
-        const 引用 = { id: '', 最新: String(消息id), ids, 群号: 这条.号码, 端点 }
+        const 同群 = 旧?.群号 === 这条.号码 && 旧.端点 === 端点
+        const 本批 = 引用条目.map(x => String(x.消息id)).filter(x => /^-?\d+$/.test(x))
+        const ids = [...new Set([...(同群 ? 旧.ids : []), ...本批])].slice(-300)
+        const 点名条目 = 引用条目.filter(x => x.点名)
+        const 目标 = String(点名条目.at(-1)?.消息id ?? 消息id)
+        const 连续 = 同群 && (群引用候选.has(旧.轮id) || 本轮引用.get(键) === 旧 || 本批.includes(旧.后续))
+        if (连续) 旧.必引 = true
+        const 引用 = { id: ids.includes(目标) ? 目标 : String(消息id), 最新: String(消息id), ids, 群号: 这条.号码, 端点,
+          必引: 这条.读取间隔分 > 0 || 点名条目.length > 1 || 连续, 轮id: id, 唤醒 }
         群可引用记录.set(键, 引用)
-        群引用候选.set(id, { ...引用, 唤醒 })
+        群引用候选.set(id, 引用)
         if (群引用候选.size > 300) 群引用候选.delete(群引用候选.keys().next().value)
       }
       if (这条.类型 === '群' && 这条.读取间隔分 > 0) 群待完成.add(会话键(这间))
@@ -3454,14 +3118,14 @@ export function apply(ctx) {
       if (!agent?.ctx?.tools?.register || old?.agent === agent) continue
       old?.off?.()
       const off = agent.ctx.tools.register({
-        name: 'qq_reply_target', description: '回应较早群聊话题时，选择该原消息的 QQ消息ID。回应本批最新消息不需要调用，不加引用。只接受本群已读取的真实消息ID。',
+        name: 'qq_reply_target', description: '单条回答时选择要回应的原消息。只接受本群已读取的真实 QQ消息ID。插件自动判断是否引用。',
         parameters: { type: 'object', properties: { message_id: { type: 'string' } }, required: ['message_id'], additionalProperties: false },
         output: { schema: { type: 'object', properties: {}, additionalProperties: true }, render: (_args, value) => [{ type: 'text', text: JSON.stringify(value) }] },
         execute({ message_id }) {
           const current = 读配置(), binding = exclusiveBinding(current.绑定, sid), ref = 本轮引用.get(sid)
           if (!current.总开关 || !binding || binding.类型 !== '群' || !ref || ref.群号 !== binding.号码 || ref.端点 !== endpointKey(current) || !ref.ids.includes(message_id)) return { ok: false, 说: '只能引用本群已读取的原消息。' }
-          ref.id = message_id === ref.最新 ? '' : message_id
-          return { ok: true, 说: ref.id ? '已选择该原消息，正常输出回复即可。' : '最新消息直接回复，不添加引用。' }
+          ref.id = message_id
+          return { ok: true, 说: '已选择该原消息，正常输出回复即可。' }
         },
       })
       引用工具挂着.set(sid, { agent, off })
@@ -3797,11 +3461,7 @@ export function apply(ctx) {
 
   // 手动管理操作复用空间工具；入口要求宿主能校验管理请求。
   const 手动操作 = handler => async (req, res) => {
-    const connection = ctx.get('connection')
     if (req.method !== 'POST') return 回(res, { ok: false, 说: '请使用 POST' })
-    if (!connection || typeof connection.requestRejection !== 'function') return 回(res, { ok: false, 说: '宿主不支持管理请求校验，请升级宿主后使用手动操作' })
-    const rejected = connection.requestRejection(req)
-    if (rejected) return 回(res, { ok: false, 说: 'management_forbidden' })
     if (req.headers?.origin && new URL(req.headers.origin).host !== req.headers.host) return 回(res, { ok: false, 说: 'management_forbidden' })
     return handler(req, res)
   }
@@ -3930,12 +3590,12 @@ export function apply(ctx) {
   }
 
 
-  // 吃大米饭：当前绑定工作区的 Token 用量（从 DSH 会话日志里的 usage 事件汇总）。
+  // 吃大米饭：工作区内的模型、RAG 与 QQ 语音开销。
   const 读取鱼粮用量 = (配置 = 读配置()) => {
     const path = workspace.directory(配置.工作区)
     const 键 = 工作区目录名(path)
     const 根 = join(目录, 'sessions', 键)
-    const 空 = () => ({ input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0, cost: 0, ...emptyRagUsage() })
+    const 空 = () => ({ input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0, cost: 0, asrSeconds: 0, asrCost: 0, ttsChars: 0, ttsCost: 0, ...emptyRagUsage() })
     // DeepSeek 官方人民币价（元/百万 token）；高峰/空闲按北京时间判断。
     // 官方规则：周一至周五 9:00-12:00、14:00-18:00 为高峰，其余为半价空闲。
     const 高峰 = (ms) => {
@@ -3962,6 +3622,12 @@ export function apply(ctx) {
     }
     const 天 = new Map()
     const 天会话 = new Map()
+    const 当日会话 = (date, sid) => {
+      if (!天会话.has(date)) 天会话.set(date, new Map())
+      const items = 天会话.get(date)
+      if (!items.has(sid)) items.set(sid, 空())
+      return items.get(sid)
+    }
     const 会话 = []
     const 日期键 = ms => new Date(ms).toLocaleDateString('sv-SE', { timeZone: 'Asia/Shanghai' })
     const 今 = 日期键(Date.now())
@@ -3992,9 +3658,7 @@ export function apply(ctx) {
         const key = 日期键(t)
         if (!天.has(key)) 天.set(key, 空())
         加(天.get(key), e.data.usage, 模型, t)
-        if (!天会话.has(key)) 天会话.set(key, new Map())
-        const 天表 = 天会话.get(key)
-        天表.set(sid, (天表.get(sid) || 0) + (Number(e.data.usage.inputTokens) || 0) + (Number(e.data.usage.outputTokens) || 0) + (Number(e.data.usage.cacheReadTokens) || 0) + (Number(e.data.usage.cacheWriteTokens) || 0))
+        加(当日会话(key, sid), e.data.usage, 模型, t)
         if (key === 今) 加(条目.今天, e.data.usage, 模型, t)
       }
       if (!条目.title) { try { 条目.title = String(ctx.sessionTitle?.get(sid)?.title || '') } catch (error) {} }
@@ -4002,11 +3666,16 @@ export function apply(ctx) {
       if (条目.全部.total > 0) 会话.push(条目)
     }
     const 按会话 = new Map(会话.map(x => [x.id, x]))
-    for (const event of readEmbeddingUsage(目录, 键)) {
+    const records = readEmbeddingUsage(目录, 键).map(event => ({ ...event, usage: ragUsage(event) }))
+    for (const event of readVoiceUsage(目录, 键)) {
+      const usage = event.type === 'asr' ? { asrSeconds: event.units, asrCost: event.cost } : { ttsChars: event.units, ttsCost: event.cost }
+      records.push({ ...event, usage })
+    }
+    for (const event of records) {
       const d = new Date(event.at)
       if (!Number.isFinite(d.getTime())) continue
       const date = 日期键(event.at)
-      const usage = ragUsage(event), sid = String(event.sessionId || '')
+      const usage = event.usage, sid = String(event.sessionId || '')
       if (!按会话.has(sid)) {
         const title = String(ctx.sessionTitle?.get?.(sid)?.title || sid.slice(-12))
         const row = { id: sid, title, 今天: 空(), 全部: 空(), last: 0 }
@@ -4015,20 +3684,19 @@ export function apply(ctx) {
       const row = 按会话.get(sid)
       row.last = Math.max(row.last, event.at)
       if (!天.has(date)) 天.set(date, 空())
-      for (const target of [row.全部, 天.get(date), ...(date === 今 ? [row.今天] : [])]) {
+      for (const target of [row.全部, 天.get(date), 当日会话(date, sid), ...(date === 今 ? [row.今天] : [])]) {
         for (const [key, value] of Object.entries(usage)) target[key] += value
-        target.input += usage.ragTokens; target.total += usage.ragTokens; target.cost += usage.ragCost
+        target.input += usage.ragTokens || 0
+        target.total += usage.ragTokens || 0
+        target.cost += usage.ragCost ?? event.cost
       }
-      if (!天会话.has(date)) 天会话.set(date, new Map())
-      const items = 天会话.get(date)
-      items.set(sid, (items.get(sid) || 0) + usage.ragTokens)
     }
     会话.sort((a, b) => b.今天.total - a.今天.total || b.全部.total - a.全部.total)
     const 会话表 = new Map(会话.map(x => [x.id, x]))
     const days = [...天.entries()].sort(([a], [b]) => a.localeCompare(b)).map(([date, u]) => ({
       date, ...u,
-      sessions: [...((天会话.get(date) || new Map()).entries())].map(([id, total]) => ({
-        id, title: 会话表.get(id)?.title || id.slice(-8), total,
+      sessions: [...((天会话.get(date) || new Map()).entries())].map(([id, item]) => ({
+        id, title: 会话表.get(id)?.title || id.slice(-8), total: item.total, cost: item.cost,
       })).sort((a, b) => b.total - a.total),
     }))
     const 全 = 空()
@@ -4051,6 +3719,13 @@ export function apply(ctx) {
       if (!result.ok) throw Error(result.数据?.message || '主人私信发送失败')
     },
   })
+  路线(`${路由前缀}/voice-key`, 手动操作(async (req, res) => {
+    try {
+      const { key } = await 读体(req)
+      await saveVoiceKey(ctx, key)
+      return 回(res, { ok: true, configured: await hasVoiceKey(ctx) })
+    } catch { return 回(res, { ok: false, 说: '无法更新语音 API Key，请检查密钥格式和 DSH 凭据服务' }) }
+  }))
   路线(`${路由前缀}/rice-balance`, async (req, res) => 回(res, { ok: true, ...await deepseekBalance(ctx) }))
   路线(`${路由前缀}/rice-alert`, async (req, res) => 回(res, { ok: true, alert: 鱼粮阈值.alert(), power: 读配置().总开关 }))
   路线(`${路由前缀}/rice`, async (req, res) => 回(res, { ...读取鱼粮用量(), thresholds: 鱼粮阈值.settings() }))
@@ -4086,7 +3761,7 @@ export function apply(ctx) {
     }
   }))
   stickers.register({ route: 路线, protect: 手动操作, json: 回 })
-  mediaStorage.register({ route: 路线, protect: 手动操作, json: 回, config: 读配置, ctx })
+  mediaStorage.register({ route: 路线, protect: 手动操作, json: 回, config: 读配置 })
 
   // 文件管理页：打开 QQ 图片 / QQ 文件 / 表情包的本地目录。
   路线(`${路由前缀}/open-folder`, async (req, res) => {
@@ -4450,7 +4125,7 @@ export function apply(ctx) {
     const 收图上限 = () => Math.max(1, Math.min(Number(配置.收图最多) || 4, 10))
     const 条转片段 = async (条, 行) => {
       const 段们 = Array.isArray(条.message) ? 条.message : []
-      const 图们 = [], 文件们 = []
+      const 图们 = [], 文件们 = [], 语音们 = []
       const 文们 = []
       let 点名 = false          // ⭐ 0.9.9：这条是不是点了我的名（@ 我 / 引用我的消息）
       const 我 = await 拿自己QQ(拉任意)
@@ -4506,10 +4181,11 @@ export function apply(ctx) {
         }
         if (型 === 'face') { 文们.push('[表情]'); continue }
         if (型 === 'record') {
-          // ⭐ 0.8.0：开着「语音转写」且配了命令 → 把语音条变成文字；否则还是 [语音]
-          文们.push(await 转写语音(段, 拉任意, 配置, {
-            家目录: dirname(配置文件), ffmpeg: await 找ffmpeg(ASRpython), 消息id: 条.message_id,
-          }))
+          if (配置.语音识别 && !配置.试运行) {
+            const mark = randomUUID()
+            语音们.push({ mark, data: 段.data })
+            文们.push(mark)
+          } else 文们.push('[语音]')
           continue
         }
         if (型 === 'video') { 文们.push('[视频]'); continue }
@@ -4518,7 +4194,7 @@ export function apply(ctx) {
       // ⭐ 1.4.4：多传一份「点名关键词」—— 正文里叫名字也算点名（留空就完全跳过）
       点名 = 点名 || 识别点名(段们, 我, 己方消息,
         String(配置.点名关键词 || '').split(/[\s,，、;；]+/))
-      return { 文字: 文们.join(String.fromCharCode(10)).trim(), 图们, 文件们, 点名 }
+      return { 文字: 文们.join(String.fromCharCode(10)).trim(), 图们, 文件们, 语音们, 点名 }
     }
 
     // ⭐ 0.6.0：一行一行地拉 —— 一个聊天 → 一间会话，各自记各自的「看到哪儿了」
@@ -4619,7 +4295,7 @@ export function apply(ctx) {
           记采样()
           存水位({ 键: 键2, 时间: 上次, ids: 去重ids, 采样: 群采样时间.get(键2) })
           if (是群行) 记一发(键2)
-        }, '', 一批.条目.map(x => x.发送者?.号码), { files: 一批.文件们, call: 拉任意 }, 一批.ids)
+        }, '', 一批.条目.map(x => x.发送者?.号码), { files: 一批.文件们, voices: 一批.语音们, call: 拉任意 }, 一批.条目)
         if (信号.aborted) return false
         if (结果 && 结果.ok) return true
         记账('这条先没转进去（' + 短id(行.会话) + '：' + String((结果 && 结果.说) || '原因不明') + '），下一跳再试')
@@ -4669,14 +4345,14 @@ export function apply(ctx) {
             //   （不触发「点名必回」，也不消耗接听条数）。
             const 在例外 = 在点名例外名单(行.点名例外, 条.user_id)
             if (!在例外) {
-              const 试 = await 条转片段(条, 行)
+              const 点名 = 识别点名(条.message, await 拿自己QQ(拉任意), 己方消息, String(配置.点名关键词 || '').split(/[\s,，、;；]+/))
               if (信号.aborted) return
               // ⭐ 1.4.1：点了名 → 收，并且把这个群开成「接着听」；接听中进来的普通消息也收，
               //    每收一条减一条，条数用光 / 超时自己就退回「只听点名」（规则在 该收这条 里）。
               //    ⚠ 接听中进来的话**不算点名**：点名只看 @ / 引用，它不会把条数又重置一遍。
               const 判 = 该收这条({
                 全听: false,
-                点名: 试.点名,
+                点名,
                 接听: 接听中.get(键2) || null,
                 条: 配置.点名后接听条,
                 秒: 配置.点名后接听秒,
@@ -4688,10 +4364,6 @@ export function apply(ctx) {
             }
           }
         }
-        const { 文字, 图们, 文件们, 点名 } = await 条转片段(条, 行)
-        if (信号.aborted) return
-        // 纯表情（没图没字）就别转了，记掉别再反复拉
-        if (!文字 && !图们.length) { 已转消息.add(条.message_id); 上次 = Math.max(上次, 条.time || 0); continue }
         // ⚠️ 2026-10-25：那间会话要是**当时没开着**（死的），这条不能算「转过了」——
         //   否则她一会儿把它点活了，这条就永远丢了（还不会补）。
         //   所以：**真转进去了**才算数；没转进去就不动「上次」和「已转」，下一跳（4 秒后）自己再来一遍。
@@ -4704,6 +4376,10 @@ export function apply(ctx) {
           记账('这条 QQ 消息已经是 ' + Math.round((Date.now() / 1000 - 条.time) / 60) + ' 分钟前的了，不再补投（怕一打开会话就冒出一条旧回复）—— 想看内容可以回 QQ 里翻聊天记录')
           continue
         }
+        const { 文字, 图们, 文件们, 语音们, 点名 } = await 条转片段(条, 行)
+        if (信号.aborted) return
+        // 纯表情（没图没字）就别转了，记掉别再反复拉
+        if (!文字 && !图们.length) { 已转消息.add(条.message_id); 上次 = Math.max(上次, 条.time || 0); continue }
         const 发送者 = {
           昵称: String((条.sender && (条.sender.card || 条.sender.nickname)) || 条.nickname || (条.user_id ? 'QQ ' + 条.user_id : '')),
           号码: Number(条.user_id) || 0,
@@ -4733,7 +4409,7 @@ export function apply(ctx) {
         }
         if (!攒) {
           攒 = {
-            条目: [], 图们: [], 文件们: [], ids: [], 点名: false, 发送者,
+            条目: [], 图们: [], 文件们: [], 语音们: [], ids: [], 点名: false, 发送者,
             起: 初见, 末: 初见, 末时: 条时,   // 末 = 本机初见（算窗口）；末时 = 消息自己的时间（算水位）
           }
         } else {
@@ -4757,7 +4433,8 @@ export function apply(ctx) {
             这行文字 = 头 + '：' + String(文字 || '')
           }
         }
-        攒.条目.push({ 文字: 这行文字, 发送者, 消息id: 条.message_id })
+        攒.条目.push({ 文字: 这行文字, 发送者, 点名, 消息id: 条.message_id })
+        攒.语音们.push(...语音们)
         if (图们.length) 攒.图们.push(...图们)
         if (文件们.length) 攒.文件们.push(...文件们.filter(段 => !攒.文件们.some(x => 文件去重键(x, 行, 配置) === 文件去重键(段, 行, 配置))).slice(0, Math.max(0, 11 - 攒.文件们.length)))
         攒.ids.push(条.message_id)

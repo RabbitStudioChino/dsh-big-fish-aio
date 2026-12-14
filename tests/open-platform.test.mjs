@@ -1,3 +1,4 @@
+import { withPeer } from './host-peer.mjs'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { mkdtempSync, rmSync, writeFileSync, readFileSync, mkdirSync, statSync, existsSync } from 'node:fs'
@@ -24,7 +25,7 @@ function fixture(config, apiConfig, options) {
   } } } }))
   let rejection, balance = { status: 'ready', value: [{ currency: 'CNY', balance: '12.3400000000000000' }], bonusWallets: [{ currency: 'CNY', balance: '0E-16' }] }
   const calls = []
-  const services = { connection: { requestRejection: () => rejection }, deepseekAccount: { async getBalance(client) { calls.push(client); return balance } } }
+  const services = { deepseekAccount: { async getBalance(client) { calls.push(client); return balance } } }
   const workspace = { id: 'bound', sessionIds: ['private', 'group'] }
   const registry = { get: id => id === workspace.id ? workspace : undefined, archivedSessionIds: [] }
   const bridgeConfig = { 工作区: 'bound', 绑定: [{ 会话: 'private', 类型: '私聊', 号码: '10001' }, { 会话: 'group', 类型: '群', 号码: '20001' }, { 会话: 'foreign', 类型: '群', 号码: '20002' }] }
@@ -35,7 +36,7 @@ function fixture(config, apiConfig, options) {
     workspaceRegistry: registry,
     agents: { list: () => agents }, effect(fn) { const off = fn(); if (off) cleanups.push(off) },
     on(name, fn) { events.set(name, fn) }, interval(fn) { events.set('tick', fn) },
-    webServer: { register({ path, handler }) { assert.equal(routes.has(path), false); routes.set(path, handler); return () => routes.delete(path) } },
+    webServer: { register({ path, handler }) { assert.equal(routes.has(path), false); routes.set(path, withPeer(handler, () => rejection)); return () => routes.delete(path) } },
   }
   const platform = createOpenPlatform(ctx, options)
   const call = async (path, body, options = {}) => {
@@ -257,7 +258,7 @@ test('管理请求拒绝未鉴权、跨站、非法方法、超大体积及坏 J
     assert.equal((await f.call('/connect', {}, { headers: { 'content-type': 'text/plain' } })).status, 415)
     assert.equal((await f.call('/connect', {}, { raw: '{' })).status, 400)
     assert.equal((await f.call('/connect', {}, { raw: ' '.repeat(65537) })).status, 413)
-    delete f.services.connection
+    f.reject(503)
     assert.equal((await f.call('/catalog')).status, 503)
     assert.equal(f.calls.length, 0)
   } finally { f.close() }

@@ -1,3 +1,4 @@
+import { withPeer } from '../../../tests/host-peer.mjs'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
@@ -17,8 +18,8 @@ fs.mkdirSync(directory, { recursive: true })
 const routes = new Map()
 apply({
   agents: { list: () => [], get: () => null }, sessions: { list: () => [] },
-  get: name => name === 'connection' ? { requestRejection: () => undefined } : null, on: () => () => {}, interval: () => () => {}, effect: fn => fn(),
-  webServer: { register: ({ path, handler }) => { routes.set(path, handler); return () => {} } },
+  get: () => undefined, on: () => () => {}, interval: () => () => {}, effect: fn => fn(),
+  webServer: { register: ({ path, handler }) => { routes.set(path, withPeer(handler)); return () => {} } },
 })
 async function post(path, body) {
   let status, result
@@ -141,7 +142,7 @@ test('trace persistence failure does not discard a valid read-only recall', asyn
     } },
   }
   apply({ agents: { list: () => [agent], get: () => agent }, sessions: { list: () => [] },
-    get: name => name === 'connection' ? { requestRejection: () => undefined } : null, on: () => () => {}, interval: () => () => {}, effect: fn => fn(),
+    get: () => undefined, on: () => () => {}, interval: () => () => {}, effect: fn => fn(),
     webServer: { register: () => () => {} } })
   assert.equal(typeof recallText, 'function', 'actual per-agent prompt hook must mount')
   const expected = recallText()

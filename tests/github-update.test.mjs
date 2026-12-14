@@ -1,3 +1,4 @@
+import { withPeer } from './host-peer.mjs'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'node:fs'
@@ -95,12 +96,11 @@ test('宿主拒绝直接读取 ctx.pluginManager 时改走 ctx.get 仍能安装'
     const handlers = {}
     const services = {
       pluginManager: { installBundle: async spec => { installed.push(spec); return { applied: true } } },
-      connection: { requestRejection: async () => undefined },
     }
     const base = {
       get: name => services[name],
       effect: fn => fn(),
-      webServer: { register: route => { handlers[route.path] = route.handler } },
+      webServer: { register: route => { handlers[route.path] = withPeer(route.handler) } },
     }
     // 模拟宿主 cordis 上下文：未 inject 的服务属性直接抛错，只有 ctx.get 能安全读取。
     const ctx = new Proxy(base, {
